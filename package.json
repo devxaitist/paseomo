@@ -26,6 +26,7 @@
     "format:check": "oxfmt --check",
     "typecheck": "tsc --noEmit",
     "test": "bun test --pass-with-no-tests",
+    "generate": "bun scripts/generate-omo-extension-source.ts && oxfmt server/omo-extension-source.ts",
     "ci": "bun run lint && bun run typecheck && bun run test && bun run format:check"
   },
   "dependencies": {
