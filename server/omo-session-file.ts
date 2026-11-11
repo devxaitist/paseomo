@@ -22,20 +22,28 @@ export function parseOmoSessionFile(text: string): Result<OmoSessionEntry[], Par
     if (line.trim() === '') return []
     const parsed = parseJsonText(line)
     if (!parsed.ok) return []
-    const entry = asJsonObject(parsed.value)
-    if (typeof entry?.id !== 'string') return []
-    const parentId = typeof entry.parentId === 'string' ? entry.parentId : null
-    const message =
-      entry.type === 'message'
-        ? parseOmoMessage(entry.message ?? null)
-        : entry.type === 'compaction'
-          ? parseOmoMessage({ role: 'compactionSummary' })
-          : undefined
-    return message?.ok
-      ? [{ kind: 'message', id: entry.id, parentId, message: message.value }]
-      : [{ kind: 'other', id: entry.id, parentId }]
+    const entry = parseOmoSessionEntry(parsed.value)
+    return entry.ok ? [entry.value] : []
   })
   return { ok: true, value: entries }
+}
+
+export function parseOmoSessionEntry(value: JsonValue): Result<OmoSessionEntry, ParseError> {
+  const entry = asJsonObject(value)
+  if (typeof entry?.id !== 'string') return { ok: false, error: { reason: 'session entry has no id' } }
+  const parentId = typeof entry.parentId === 'string' ? entry.parentId : null
+  const message =
+    entry.type === 'message'
+      ? parseOmoMessage(entry.message ?? null)
+      : entry.type === 'compaction'
+        ? parseOmoMessage({ role: 'compactionSummary' })
+        : undefined
+  return {
+    ok: true,
+    value: message?.ok
+      ? { kind: 'message', id: entry.id, parentId, message: message.value }
+      : { kind: 'other', id: entry.id, parentId },
+  }
 }
 
 export function toTimelineItems(entries: OmoSessionEntry[]): ProviderTimelineItem[] {

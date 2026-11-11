@@ -1,5 +1,18 @@
 import { describe, expect, test } from 'bun:test'
-import { parseOmoSessionFile, toTimelineItems } from './omo-session-file'
+import { parseOmoSessionEntry, parseOmoSessionFile, toTimelineItems } from './omo-session-file'
+
+describe('parseOmoSessionEntry', () => {
+  test('reads a compaction entry as a compaction summary message', () => {
+    expect(parseOmoSessionEntry({ type: 'compaction', id: 'c1', parentId: 'u1', summary: 'earlier work' })).toEqual({
+      ok: true,
+      value: { kind: 'message', id: 'c1', parentId: 'u1', message: { role: 'compactionSummary' } },
+    })
+  })
+
+  test('refuses an entry without an id', () => {
+    expect(parseOmoSessionEntry({ type: 'message', parentId: null }).ok).toBe(false)
+  })
+})
 
 describe('parseOmoSessionFile', () => {
   test('refuses a session file whose header is not version 3', () => {
