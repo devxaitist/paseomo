@@ -1,0 +1,94 @@
+import { describe, expect, test } from 'bun:test'
+import { parseOmoLine } from './omo-line'
+
+describe('parseOmoLine', () => {
+  test('reads a failed response by its request id', () => {
+    expect(
+      parseOmoLine(line({ type: 'response', id: 'r1', command: 'prompt', success: false, error: 'busy' })),
+    ).toEqual({ ok: true, value: { kind: 'response', id: 'r1', success: false, error: 'busy' } })
+  })
+
+  test('keeps the routing session id of a multi-session event', () => {
+    expect(parseOmoLine(line({ type: 'agent_settled', sessionId: 'rpc-1' }))).toEqual({
+      ok: true,
+      value: { kind: 'event', sessionId: 'rpc-1', event: { type: 'agent_settled' } },
+    })
+  })
+
+  test('takes the stop reason and error of the last assistant message when a run ends', () => {
+    const ended = parseOmoLine(
+      line({
+        type: 'agent_end',
+        messages: [
+          { role: 'user', content: 'hi' },
+          { role: 'assistant', content: [], stopReason: 'error', errorMessage: '429 rate limited' },
+        ],
+        willRetry: false,
+      }),
+    )
+    expect(ended).toEqual({
+      ok: true,
+      value: {
+        kind: 'event',
+        event: { type: 'agent_end', stopReason: 'error', errorMessage: '429 rate limited', willRetry: false },
+      },
+    })
+  })
+
+  test('turns a text delta into a message delta and ignores other stream events', () => {
+    expect(
+      parseOmoLine(
+        line({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 1, delta: 'Hel' } }),
+      ),
+    ).toEqual({
+      ok: true,
+      value: { kind: 'event', event: { type: 'message_delta', contentIndex: 1, delta: { kind: 'text', text: 'Hel' } } },
+    })
+    expect(
+      parseOmoLine(
+        line({ type: 'message_update', assistantMessageEvent: { type: 'toolcall_start', contentIndex: 2 } }),
+      ),
+    ).toEqual({ ok: true, value: { kind: 'ignored', type: 'message_update' } })
+  })
+
+  test('reads dialogs as ui requests and ignores fire-and-forget extension ui methods', () => {
+    const dialog = parseOmoLine(
+      line({ type: 'extension_ui_request', id: 'ui-1', method: 'confirm', title: 'Delete?', message: 'notes.txt' }),
+    )
+    expect(dialog).toEqual({
+      ok: true,
+      value: {
+        kind: 'event',
+        event: { type: 'ui_request', request: { kind: 'confirm', id: 'ui-1', title: 'Delete?', message: 'notes.txt' } },
+      },
+    })
+    expect(parseOmoLine(line({ type: 'extension_ui_request', id: 'ui-2', method: 'setStatus', text: 'busy' }))).toEqual(
+      { ok: true, value: { kind: 'ignored', type: 'extension_ui_request' } },
+    )
+  })
+
+  test('reads the task snapshot that the OmO task extension emits', () => {
+    const snapshot = parseOmoLine(
+      line({
+        type: 'extension_event',
+        name: 'omo.task.updated',
+        data: { parent_session_id: 'parent-1', tasks: [{ task_id: 'st_1', status: 'running' }] },
+      }),
+    )
+    expect(snapshot).toEqual({
+      ok: true,
+      value: {
+        kind: 'event',
+        event: { type: 'task_update', parentSessionId: 'parent-1', tasks: [{ task_id: 'st_1', status: 'running' }] },
+      },
+    })
+  })
+
+  test('refuses a question_resolved with an outcome it does not know', () => {
+    expect(parseOmoLine(line({ type: 'question_resolved', id: 'ui-1', outcome: 'skipped' })).ok).toBe(false)
+  })
+})
+
+function line(record: object): string {
+  return JSON.stringify(record)
+}
