@@ -1,0 +1,144 @@
+import { describe, expect, test } from 'bun:test'
+import { spawn } from 'node:child_process'
+import * as fsPromises from 'node:fs/promises'
+import { readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import type { ProviderConnectRequest, ProviderEvent, ProviderInput } from '@getpaseo/plugin/server/provider'
+import type { SpawnProcess } from './omo-channel'
+import { omoExtensionSource } from './omo-extension-source'
+import { connectOmoProvider } from './omo-provider'
+
+describe('connectOmoProvider', () => {
+  test("answers the catalog from a throwaway OmO without a session file, with OmO's current model as the default", async () => {
+    const omo = fakeOmo()
+    const connection = connectOmoProvider(omo.spawn, fsPromises, connectRequest)
+    const events = collect(connection)
+    await connection.send({ type: 'catalog', requestId: 'c1', cwd: tmpdir() })
+    const [args] = omo.launches()
+    const extensionPath = args?.[args.indexOf('--extension') + 1] ?? ''
+    expect(readFileSync(extensionPath, 'utf8')).toBe(omoExtensionSource)
+    rmSync(extensionPath)
+    expect(args?.slice(0, 2)).toEqual(['--profile', '--no-session'])
+    expect(events).toEqual([
+      {
+        type: 'catalog',
+        requestId: 'c1',
+        catalog: {
+          models: [
+            {
+              id: 'anthropic/claude-sonnet-9',
+              label: 'Claude Sonnet 9',
+              description: 'anthropic',
+              thinkingOptions: [{ id: 'off', label: 'off' }],
+            },
+          ],
+          modes: [],
+          defaultModel: 'anthropic/claude-sonnet-9',
+        },
+      },
+    ])
+  })
+
+  test('opens a session with the session environment over the launch environment and keeps OmO running on idle cleanup', async () => {
+    const omo = fakeOmo()
+    const connection = connectOmoProvider(omo.spawn, fsPromises, connectRequest)
+    const events = collect(connection)
+    await connection.send(openInput)
+    await connection.send({ type: 'session.can_stop_runtime', requestId: 'r2', sessionId: 's1' })
+    await connection.send({ type: 'session.close', requestId: 'r3', sessionId: 's1' })
+    const [args] = omo.launches()
+    rmSync(args?.[args.indexOf('--extension') + 1] ?? '')
+    expect(omo.envs()[0]).toMatchObject({ PATH: '/launch/bin', PASEO_AGENT_ID: 'agent-1', LANG: 'ko_KR.UTF-8' })
+    expect(events.map((event) => event.type)).toEqual([
+      'session.opened',
+      'session.config',
+      'session.ready',
+      'session.can_stop_runtime',
+      'request.completed',
+    ])
+    expect(events[3]).toEqual({ type: 'session.can_stop_runtime', requestId: 'r2', sessionId: 's1', canStop: false })
+    expect(omo.exitCodes()).toEqual([0])
+  })
+
+  test('fails a request it cannot serve with the reason', async () => {
+    const missing = connectOmoProvider(spawn, fsPromises, {
+      ...connectRequest,
+      launch: { command: '/nonexistent/omo', args: [], env: {} },
+    })
+    const events = collect(missing)
+    await missing.send(openInput)
+    await missing.send({ type: 'sessions', requestId: 'r2' })
+    await missing.send({ type: 'session.interrupt', requestId: 'r3', sessionId: 's1' })
+    expect(events).toEqual([
+      { type: 'request.failed', requestId: 'open-1', error: { message: 'OmO was not found: /nonexistent/omo' } },
+      { type: 'request.failed', requestId: 'r2', error: { message: 'paseomo does not support sessions' } },
+      { type: 'request.failed', requestId: 'r3', error: { message: 'Unknown session s1' } },
+    ])
+  })
+})
+
+const connectRequest: ProviderConnectRequest = {
+  launch: { command: 'omo', args: ['--profile'], env: { PATH: '/launch/bin', LANG: 'en_US.UTF-8' } },
+  versions: [1],
+  capabilities: ['prompt.message', 'permission'],
+}
+
+const openInput: ProviderInput = {
+  type: 'session.open',
+  requestId: 'open-1',
+  sessionId: 's1',
+  config: {
+    cwd: tmpdir(),
+    env: { PASEO_AGENT_ID: 'agent-1', LANG: 'ko_KR.UTF-8' },
+    mcpServers: {},
+    settings: {},
+    persist: true,
+  },
+  history: 'skip',
+}
+
+const fakeOmoScript = `
+const write = (record) => process.stdout.write(JSON.stringify(record) + '\\n')
+const answers = {
+  get_available_models: {
+    models: [{ provider: 'anthropic', id: 'claude-sonnet-9', name: 'Claude Sonnet 9', supportedThinkingLevels: ['off'] }],
+  },
+  get_state: { model: { provider: 'anthropic', id: 'claude-sonnet-9' }, thinkingLevel: 'off' },
+}
+let buffered = ''
+process.stdin.setEncoding('utf8')
+process.stdin.on('data', (chunk) => {
+  const lines = (buffered + chunk).split('\\n')
+  buffered = lines.pop()
+  for (const line of lines) {
+    const command = JSON.parse(line)
+    write({ type: 'response', id: command.id, command: command.type, success: true, data: answers[command.type] })
+  }
+})
+process.stdin.on('end', () => process.exit(0))
+`
+
+function fakeOmo() {
+  const launches: string[][] = []
+  const envs: Record<string, string>[] = []
+  const children: ReturnType<SpawnProcess>[] = []
+  const fakeSpawn: SpawnProcess = (_command, args, options) => {
+    launches.push(args)
+    envs.push(options.env)
+    const child = spawn(process.execPath, ['-e', fakeOmoScript], { cwd: options.cwd, env: options.env, stdio: 'pipe' })
+    children.push(child)
+    return child
+  }
+  return {
+    spawn: fakeSpawn,
+    launches: () => launches,
+    envs: () => envs,
+    exitCodes: () => children.map((child) => child.exitCode),
+  }
+}
+
+function collect(connection: ReturnType<typeof connectOmoProvider>): ProviderEvent[] {
+  const events: ProviderEvent[] = []
+  connection.onEvent((event) => events.push(event))
+  return events
+}

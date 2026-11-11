@@ -1,0 +1,326 @@
+import type * as fsPromises from 'node:fs/promises'
+import type {
+  ProviderConfigChanges,
+  ProviderConfigState,
+  ProviderEvent,
+  ProviderInput,
+  ProviderPermissionResponse,
+  ProviderPrompt,
+  ProviderTimelineItem,
+} from '@getpaseo/plugin/server/provider'
+import type { JsonValue } from '@getpaseo/protocol/agent-types'
+import { match } from 'ts-pattern'
+import type { ParseError, Result } from '../shared/result'
+import {
+  type LaunchError,
+  launchOmo,
+  type OmoChannel,
+  type OmoChannelClose,
+  type OmoCommand,
+  type OmoLaunch,
+  type OmoMcpServer,
+  type OmoRequestError,
+  replyToOmoUi,
+  type SpawnProcess,
+} from './omo-channel'
+import { parseOmoModels, parseProviderModelId, toProviderModels } from './omo-models'
+import { parseOmoSessionFile, toTimelineItems } from './omo-session-file'
+import { parseOmoSessionRef } from './omo-session-ref'
+import { type OmoState, parseOmoState } from './omo-state'
+import { applyToPendingUi, type PendingUiState } from './pending-ui'
+import type { SessionInput } from './session-input'
+import { applyToTimeline, type TimelineState } from './timeline'
+import { applyToTurn, type TurnState } from './turn'
+
+export type OmoSession = {
+  prompt(prompt: ProviderPrompt): void
+  answer(permissionId: string, response: ProviderPermissionResponse): void
+  interrupt(): Promise<Result<void, OmoRequestError>>
+  configure(changes: ProviderConfigChanges): Promise<Result<void, ConfigureError>>
+  close(): Promise<void>
+}
+export type OmoReadError =
+  | { kind: 'request_failed'; command: string; error: OmoRequestError }
+  | { kind: 'response_unreadable'; command: string; reason: string }
+export type OpenSessionError = LaunchError | { kind: 'persistence_unreadable'; reason: string } | OmoReadError
+export type ConfigureError =
+  | { kind: 'unsupported'; field: 'mode' | 'settings' | 'model' | 'thinkingOption' }
+  | { kind: 'model_unreadable'; reason: string }
+  | OmoReadError
+
+export const omoCapabilities = [
+  'prompt.message',
+  'prompt.steer',
+  'session.can_stop_runtime',
+  'session.configure',
+  'session.persistence',
+  'permission',
+] as const
+
+export async function openOmoSession(
+  spawn: SpawnProcess,
+  fs: Pick<typeof fsPromises, 'readFile'>,
+  launch: OmoLaunch,
+  open: Extract<ProviderInput, { type: 'session.open' }>,
+  emit: (event: ProviderEvent) => void,
+): Promise<Result<OmoSession, OpenSessionError>> {
+  const { requestId, sessionId, config } = open
+  const resumed = open.persistence === undefined ? undefined : parseOmoSessionRef(open.persistence)
+  if (resumed && !resumed.ok)
+    return { ok: false, error: { kind: 'persistence_unreadable', reason: resumed.error.reason } }
+  const sessionRef = resumed?.value
+  const warnings: string[] = []
+
+  let history: ProviderTimelineItem[] = []
+  if (sessionRef && open.history === 'replay') {
+    const text = await fs.readFile(sessionRef.sessionPath, 'utf8').then(
+      (value): Result<string, ParseError> => ({ ok: true, value }),
+      (error): Result<string, ParseError> => ({ ok: false, error: { reason: String(error) } }),
+    )
+    const entries = text.ok ? parseOmoSessionFile(text.value) : text
+    if (entries.ok) history = toTimelineItems(entries.value)
+    else warnings.push(`Could not show the earlier conversation: ${entries.error.reason}`)
+  }
+
+  const mcpServers: Record<string, OmoMcpServer> = {}
+  for (const [name, server] of Object.entries(config.mcpServers)) {
+    match(server)
+      .with({ type: 'stdio' }, ({ command, args, env }) => {
+        mcpServers[name] = { type: 'stdio', command, ...(args ? { args } : {}), ...(env ? { env } : {}) }
+      })
+      .with({ type: 'http' }, ({ url, headers }) => {
+        mcpServers[name] = { type: 'http', url, ...(headers ? { headers } : {}) }
+      })
+      .with({ type: 'sse' }, () => {
+        warnings.push(`OmO cannot use the SSE MCP server ${name}`)
+      })
+      .exhaustive()
+  }
+
+  const launched = await launchOmo(spawn, launch, sessionRef, mcpServers)
+  if (!launched.ok) return { ok: false, error: launched.error }
+  const channel = launched.value
+
+  if (config.model !== undefined) {
+    const model = parseProviderModelId(config.model)
+    const switched = model.ok
+      ? await channel.request(
+          { type: 'set_model', provider: model.value.provider, modelId: model.value.id, scope: 'session' },
+          requestDeadlineMs,
+        )
+      : undefined
+    if (!model.ok) warnings.push(`Kept the current model: ${model.error.reason}`)
+    else if (switched && !switched.ok) {
+      warnings.push(`OmO kept its current model instead of ${config.model}: ${describeRequestError(switched.error)}`)
+    }
+  }
+  if (config.thinkingOption !== undefined) {
+    const switched = await channel.request(
+      { type: 'set_thinking_level', level: config.thinkingOption, scope: 'turn' },
+      requestDeadlineMs,
+    )
+    if (!switched.ok) {
+      warnings.push(
+        `OmO kept its thinking level instead of ${config.thinkingOption}: ${describeRequestError(switched.error)}`,
+      )
+    }
+  }
+
+  const opened = await readConfig(channel)
+  if (!opened.ok) {
+    await channel.close()
+    return { ok: false, error: opened.error }
+  }
+  const { sessionFile } = opened.value.state
+  emit({
+    type: 'session.opened',
+    requestId,
+    sessionId,
+    capabilities: omoCapabilities,
+    restoration: 'core',
+    cwd: config.cwd,
+    ...(sessionFile ? { persistence: { version: 1, data: { sessionPath: sessionFile } } } : {}),
+    ...(config.title ? { title: config.title } : {}),
+  })
+  warnings.forEach((title, index) =>
+    emit({ type: 'session.notice', sessionId, notice: { id: `open-warning-${index}`, severity: 'warning', title } }),
+  )
+  for (const item of history) emit({ type: 'timeline.item', sessionId, item })
+  emit({ type: 'session.config', sessionId, config: opened.value.config })
+  emit({ type: 'session.ready', requestId, sessionId })
+
+  let turn: TurnState = { kind: 'idle', sessionId, nextTurnSeq: 1 }
+  let timeline: TimelineState = { sessionId, nextMessageSeq: 1, runningTools: new Map() }
+  let pendingUi: PendingUiState = { sessionId, requests: new Map() }
+  let closing = false
+  const timers = new Set<ReturnType<typeof setTimeout>>()
+  const apply = (input: SessionInput) => {
+    const turned = applyToTurn(turn, input)
+    const drawn = applyToTimeline(timeline, input)
+    const asked = applyToPendingUi(pendingUi, input)
+    turn = turned.state
+    timeline = drawn.state
+    pendingUi = asked.state
+    for (const event of [...turned.events, ...drawn.events, ...asked.events]) emit(event)
+    for (const reply of asked.replies) replyToOmoUi(channel, reply)
+  }
+
+  void (async () => {
+    for await (const input of channel.inputs) {
+      match(input)
+        .with({ kind: 'event' }, ({ event }) => {
+          apply({ kind: 'omo_event', event })
+          if (event.type !== 'ui_request' || event.request.timeoutMs === undefined) return
+          const requestId = event.request.id
+          const timer = setTimeout(() => {
+            timers.delete(timer)
+            apply({ kind: 'ui_timed_out', requestId })
+          }, event.request.timeoutMs)
+          timers.add(timer)
+        })
+        .with({ kind: 'ignored' }, () => {})
+        .with({ kind: 'unreadable' }, ({ reason }) => console.warn(`paseomo: skipped an OmO line: ${reason}`))
+        .with({ kind: 'closed' }, ({ close }) => {
+          timers.forEach(clearTimeout)
+          timers.clear()
+          apply({ kind: 'channel_closed', close })
+          if (!closing) emit({ type: 'session.runtime_failed', sessionId, error: { message: describeClose(close) } })
+        })
+        .exhaustive()
+    }
+  })()
+
+  return {
+    ok: true,
+    value: {
+      prompt: (prompt) => {
+        const { clientMessageId } = prompt
+        const parts = match(prompt.input)
+          .with({ type: 'message' }, ({ content }) => content)
+          .with({ type: 'command' }, () => [])
+          .exhaustive()
+        const texts = parts.flatMap((part) => (part.type === 'text' ? [part.text] : []))
+        if (texts.length === 0 || texts.length !== parts.length) {
+          emit({
+            type: 'session.prompt_result',
+            sessionId,
+            clientMessageId,
+            result: { type: 'failed', error: { message: 'OmO takes text prompts only. Remove the attachments.' } },
+          })
+          return
+        }
+        const steering = turn.kind === 'running'
+        const text = texts.join('\n\n')
+        apply({ kind: 'prompt_sent', clientMessageId, text })
+        void channel
+          .request({ type: 'prompt', message: text, ...(steering ? { streamingBehavior: 'steer' } : {}) }, undefined)
+          .then((sent) => {
+            if (!sent.ok) apply({ kind: 'prompt_failed', clientMessageId, error: sent.error })
+          })
+      },
+      answer: (permissionId, response) => apply({ kind: 'ui_answered', requestId: permissionId, response }),
+      interrupt: async () => {
+        const aborted = await channel.request({ type: 'abort' }, requestDeadlineMs)
+        return aborted.ok ? { ok: true, value: undefined } : aborted
+      },
+      configure: async (changes) => {
+        const unsupported =
+          changes.mode !== undefined
+            ? 'mode'
+            : Object.keys(changes.settings ?? {}).length > 0
+              ? 'settings'
+              : changes.model === null
+                ? 'model'
+                : changes.thinkingOption === null
+                  ? 'thinkingOption'
+                  : undefined
+        if (unsupported) return { ok: false, error: { kind: 'unsupported', field: unsupported } }
+        const model = typeof changes.model === 'string' ? parseProviderModelId(changes.model) : undefined
+        if (model && !model.ok) return { ok: false, error: { kind: 'model_unreadable', reason: model.error.reason } }
+        const commands: OmoCommand[] = [
+          ...(model?.ok
+            ? [{ type: 'set_model', provider: model.value.provider, modelId: model.value.id, scope: 'session' }]
+            : []),
+          ...(changes.thinkingOption
+            ? [{ type: 'set_thinking_level', level: changes.thinkingOption, scope: 'turn' }]
+            : []),
+        ]
+        if (commands.length === 0) return { ok: true, value: undefined }
+        let failure: OmoReadError | undefined
+        for (const command of commands) {
+          const answer = await channel.request(command, requestDeadlineMs)
+          if (answer.ok) continue
+          failure = { kind: 'request_failed', command: command.type, error: answer.error }
+          break
+        }
+        const configured = await readConfig(channel)
+        if (configured.ok) emit({ type: 'session.config', sessionId, config: configured.value.config })
+        if (failure) return { ok: false, error: failure }
+        return configured.ok ? { ok: true, value: undefined } : { ok: false, error: configured.error }
+      },
+      close: async () => {
+        closing = true
+        await channel.close()
+      },
+    },
+  }
+}
+
+const requestDeadlineMs = 60_000
+
+async function readConfig(
+  channel: OmoChannel,
+): Promise<Result<{ state: OmoState; config: ProviderConfigState }, OmoReadError>> {
+  const models = await readOmo(channel, { type: 'get_available_models' }, parseOmoModels)
+  if (!models.ok) return models
+  const state = await readOmo(channel, { type: 'get_state' }, parseOmoState)
+  if (!state.ok) return state
+  const providerModels = toProviderModels(models.value)
+  const current = state.value.model
+  const model = current ? `${current.provider}/${current.id}` : undefined
+  return {
+    ok: true,
+    value: {
+      state: state.value,
+      config: {
+        ...(model ? { model } : {}),
+        thinkingOption: state.value.thinkingLevel,
+        models: providerModels,
+        modes: [],
+        thinkingOptions: providerModels.find((candidate) => candidate.id === model)?.thinkingOptions ?? [],
+        settings: [],
+      },
+    },
+  }
+}
+
+async function readOmo<T>(
+  channel: OmoChannel,
+  command: OmoCommand,
+  parse: (data: JsonValue) => Result<T, ParseError>,
+): Promise<Result<T, OmoReadError>> {
+  const answer = await channel.request(command, requestDeadlineMs)
+  if (!answer.ok) return { ok: false, error: { kind: 'request_failed', command: command.type, error: answer.error } }
+  const parsed = parse(answer.value)
+  if (!parsed.ok) {
+    return { ok: false, error: { kind: 'response_unreadable', command: command.type, reason: parsed.error.reason } }
+  }
+  return parsed
+}
+
+function describeRequestError(error: OmoRequestError): string {
+  return match(error)
+    .with({ kind: 'closed' }, () => 'OmO closed')
+    .with({ kind: 'failed' }, ({ reason }) => reason)
+    .exhaustive()
+}
+
+function describeClose(close: OmoChannelClose): string {
+  return match(close)
+    .with(
+      { kind: 'exited' },
+      ({ code, stderrTail }) => `OmO exited with code ${code}${stderrTail ? `: ${stderrTail}` : ''}`,
+    )
+    .with({ kind: 'disconnected' }, () => 'OmO disconnected')
+    .exhaustive()
+}

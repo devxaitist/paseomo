@@ -1,0 +1,360 @@
+import { afterAll, describe, expect, test } from 'bun:test'
+import { spawn } from 'node:child_process'
+import * as fsPromises from 'node:fs/promises'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { ProviderEvent, ProviderInput, ProviderSessionConfig } from '@getpaseo/plugin/server/provider'
+import type { SpawnProcess } from './omo-channel'
+import { type OmoSession, openOmoSession } from './omo-session'
+
+describe('openOmoSession', () => {
+  test('resumes a session with the chosen model and thinking level for this session only and shows the earlier conversation', async () => {
+    const omo = fakeOmo()
+    const opened = await omo.open({
+      persistence: { version: 1, data: { sessionPath: historyPath } },
+      config: { ...config, model: 'openai/gpt-9', thinkingOption: 'high', title: 'Fix the parser' },
+    })
+    await opened.session.close()
+    expect(omo.received().slice(0, 2)).toEqual([
+      { type: 'set_model', provider: 'openai', modelId: 'gpt-9', scope: 'session' },
+      { type: 'set_thinking_level', level: 'high', scope: 'turn' },
+    ])
+    expect(omo.args()).toContain(historyPath)
+    expect(opened.events.map((event) => event.type)).toEqual([
+      'session.opened',
+      'timeline.item',
+      'session.config',
+      'session.ready',
+    ])
+    expect(opened.events[0]).toMatchObject({
+      requestId: 'open-1',
+      persistence: { version: 1, data: { sessionPath: historyPath } },
+      title: 'Fix the parser',
+      cwd: config.cwd,
+    })
+    expect(opened.events[1]).toMatchObject({ item: { type: 'user_message', text: 'earlier question' } })
+    expect(opened.events[2]).toMatchObject({
+      config: { model: 'openai/gpt-9', thinkingOption: 'high', thinkingOptions: [{ id: 'off', label: 'off' }] },
+    })
+  })
+
+  test('opens with warnings when OmO refuses the model, the history is missing or a tool server needs SSE', async () => {
+    const omo = fakeOmo()
+    const opened = await omo.open({
+      persistence: { version: 1, data: { sessionPath: join(scratch, 'missing.jsonl') } },
+      config: {
+        ...config,
+        model: 'openai/missing',
+        mcpServers: {
+          paseo: { type: 'http', url: 'http://127.0.0.1:6767/mcp', alwaysLoad: true },
+          events: { type: 'sse', url: 'http://127.0.0.1:6767/sse' },
+        },
+      },
+    })
+    await opened.session.close()
+    expect(opened.events.map((event) => event.type)).toEqual([
+      'session.opened',
+      'session.notice',
+      'session.notice',
+      'session.notice',
+      'session.config',
+      'session.ready',
+    ])
+    expect(JSON.parse(omo.env().PASEOMO_MCP_SERVERS ?? '')).toEqual({
+      paseo: { type: 'http', url: 'http://127.0.0.1:6767/mcp' },
+    })
+    expect(opened.events[4]).toMatchObject({ config: { model: 'anthropic/claude-sonnet-9' } })
+  })
+
+  test('fails to open and stops OmO when OmO cannot report its state', async () => {
+    const omo = fakeOmo({ FAKE_STATE_FAILS: '1' })
+    const events: ProviderEvent[] = []
+    const opened = await openOmoSession(omo.spawn, fsPromises, launch, open({}), (event) => events.push(event))
+    expect(opened).toEqual({
+      ok: false,
+      error: { kind: 'request_failed', command: 'get_state', error: { kind: 'failed', reason: 'state unavailable' } },
+    })
+    expect(events).toEqual([])
+    expect(omo.exitCode()).toBe(0)
+  })
+
+  test('refuses a persistence value it cannot read without starting OmO', async () => {
+    const omo = fakeOmo()
+    const opened = await openOmoSession(
+      omo.spawn,
+      fsPromises,
+      launch,
+      open({ persistence: { version: 9, data: {} } }),
+      () => {},
+    )
+    expect(opened).toEqual({
+      ok: false,
+      error: { kind: 'persistence_unreadable', reason: 'unsupported persistence version 9' },
+    })
+    expect(omo.args()).toEqual([])
+  })
+})
+
+describe('OmoSession', () => {
+  test('runs a prompt as a turn, steers a prompt sent while it runs and ends the turn when OmO settles', async () => {
+    const omo = fakeOmo()
+    const opened = await omo.open({})
+    opened.session.prompt(prompt('m1', 'start'))
+    await until(() => opened.events.some((event) => event.type === 'session.turn'))
+    opened.session.prompt(prompt('m2', 'finish'))
+    await until(() => opened.events.some((event) => event.type === 'session.turn' && event.state === 'completed'))
+    await opened.session.close()
+    expect(omo.received().filter((command) => command.type === 'prompt')).toEqual([
+      { type: 'prompt', message: 'start' },
+      { type: 'prompt', message: 'finish', streamingBehavior: 'steer' },
+    ])
+    expect(opened.turnEvents()).toEqual([
+      ['session.prompt_result', 'm1', 'turn'],
+      ['session.turn', 'started'],
+      ['session.prompt_result', 'm2', 'steer'],
+      ['session.turn', 'completed'],
+    ])
+  })
+
+  test('refuses a prompt with attachments without sending it to OmO', async () => {
+    const omo = fakeOmo()
+    const opened = await omo.open({})
+    opened.session.prompt({
+      clientMessageId: 'm1',
+      delivery: 'auto',
+      input: {
+        type: 'message',
+        content: [
+          { type: 'text', text: 'review this' },
+          { type: 'uploaded_file', id: 'f1', fileName: 'a.txt', mimeType: 'text/plain', size: 1, path: '/tmp/a.txt' },
+        ],
+      },
+    })
+    await opened.session.close()
+    expect(opened.events.at(-1)).toMatchObject({
+      type: 'session.prompt_result',
+      clientMessageId: 'm1',
+      result: { type: 'failed' },
+    })
+    expect(omo.received().filter((command) => command.type === 'prompt')).toEqual([])
+  })
+
+  test('stops a running turn as canceled when interrupted', async () => {
+    const omo = fakeOmo()
+    const opened = await omo.open({})
+    opened.session.prompt(prompt('m1', 'start'))
+    await until(() => opened.events.some((event) => event.type === 'session.turn'))
+    expect(await opened.session.interrupt()).toEqual({ ok: true, value: undefined })
+    await until(() => opened.events.some((event) => event.type === 'session.turn' && event.state !== 'started'))
+    await opened.session.close()
+    expect(opened.turnEvents().at(-1)).toEqual(['session.turn', 'canceled'])
+  })
+
+  test('shows a dialog, sends the answer back to OmO and closes a dialog OmO timed out', async () => {
+    const omo = fakeOmo()
+    const opened = await omo.open({})
+    opened.session.prompt(prompt('m1', 'ask'))
+    await until(() => opened.events.filter((event) => event.type === 'session.permission').length === 2)
+    opened.session.answer('ui-1', { behavior: 'allow', updatedInput: { answers: { 'Pick one': 'B' } } })
+    await until(() => opened.events.filter((event) => event.type === 'session.permission_resolved').length === 2)
+    await opened.session.close()
+    expect(omo.received().filter((command) => command.type === 'extension_ui_response')).toEqual([
+      { type: 'extension_ui_response', id: 'ui-1', value: 'B' },
+    ])
+    expect(
+      opened.events.flatMap((event) => (event.type === 'session.permission_resolved' ? [event.permissionId] : [])),
+    ).toEqual(['ui-1', 'ui-2'])
+  })
+
+  test('switches the model for this session only, publishes what OmO reports and refuses a mode change', async () => {
+    const omo = fakeOmo()
+    const opened = await omo.open({})
+    expect(await opened.session.configure({ model: 'openai/gpt-9' })).toEqual({ ok: true, value: undefined })
+    expect(await opened.session.configure({ mode: 'plan' })).toEqual({
+      ok: false,
+      error: { kind: 'unsupported', field: 'mode' },
+    })
+    await opened.session.close()
+    expect(omo.received().at(-3)).toEqual({ type: 'set_model', provider: 'openai', modelId: 'gpt-9', scope: 'session' })
+    expect(opened.events.at(-1)).toMatchObject({ type: 'session.config', config: { model: 'openai/gpt-9' } })
+  })
+
+  test('reports OmO exiting on its own as a runtime failure, but not a close it was asked for', async () => {
+    const crashed = await fakeOmo().open({})
+    crashed.session.prompt(prompt('m1', 'crash'))
+    await until(() => crashed.events.some((event) => event.type === 'session.runtime_failed'))
+    const closed = await fakeOmo().open({})
+    await closed.session.close()
+    await Bun.sleep(20)
+    expect(crashed.events.at(-1)).toEqual({
+      type: 'session.runtime_failed',
+      sessionId: 's1',
+      error: { message: 'OmO exited with code 3: boom' },
+    })
+    expect(closed.events.some((event) => event.type === 'session.runtime_failed')).toBe(false)
+  })
+})
+
+const scratch = mkdtempSync(join(tmpdir(), 'paseomo-session-'))
+afterAll(() => rmSync(scratch, { recursive: true, force: true }))
+
+const historyPath = join(scratch, 'history.jsonl')
+writeFileSync(
+  historyPath,
+  [
+    {
+      type: 'session',
+      version: 3,
+      id: '0a000000-0000-4000-8000-000000000001',
+      timestamp: '2026-11-11T00:00:00.000Z',
+      cwd: '/work',
+    },
+    { type: 'message', id: 'e1', parentId: null, message: { role: 'user', content: 'earlier question', timestamp: 0 } },
+  ]
+    .map((line) => JSON.stringify(line))
+    .join('\n'),
+)
+
+const config: ProviderSessionConfig = { cwd: tmpdir(), env: {}, mcpServers: {}, settings: {}, persist: true }
+const launch = { command: 'omo', args: [], env: {}, cwd: tmpdir(), extensionPath: '/plugin/omo-extension.ts' }
+
+const fakeOmoScript = `
+const fs = require('node:fs')
+const args = JSON.parse(process.env.FAKE_ARGS)
+const write = (record) => process.stdout.write(JSON.stringify(record) + '\\n')
+const respond = (command, success, data, error) =>
+  write({ type: 'response', id: command.id, command: command.type, success, data, error })
+const models = [
+  { provider: 'anthropic', id: 'claude-sonnet-9', name: 'Claude Sonnet 9', supportedThinkingLevels: ['off', 'high'] },
+  { provider: 'openai', id: 'gpt-9', name: 'GPT 9', supportedThinkingLevels: ['off'] },
+]
+let model = { provider: 'anthropic', id: 'claude-sonnet-9' }
+let thinkingLevel = 'off'
+const settle = (stopReason) => {
+  write({ type: 'agent_end', messages: [{ role: 'assistant', content: [], stopReason }], willRetry: false })
+  write({ type: 'agent_settled' })
+}
+const handlers = {
+  set_model: (command) => {
+    if (command.modelId === 'missing') return respond(command, false, null, 'Model not found: openai/missing')
+    model = { provider: command.provider, id: command.modelId }
+    respond(command, true, model)
+  },
+  set_thinking_level: (command) => {
+    thinkingLevel = command.level
+    respond(command, true)
+  },
+  get_available_models: (command) => respond(command, true, { models }),
+  get_state: (command) =>
+    process.env.FAKE_STATE_FAILS
+      ? respond(command, false, null, 'state unavailable')
+      : respond(command, true, {
+          sessionFile: args.includes('--session') ? args[args.indexOf('--session') + 1] : '/agent/sessions/new.jsonl',
+          model,
+          thinkingLevel,
+        }),
+  prompt: (command) => {
+    if (command.message === 'crash') {
+      process.stderr.write('boom\\n')
+      process.exit(3)
+    }
+    respond(command, true)
+    if (command.streamingBehavior) return settle('stop')
+    write({ type: 'agent_start' })
+    if (command.message !== 'ask') return
+    write({ type: 'extension_ui_request', id: 'ui-1', method: 'select', title: 'Pick one', options: ['A', 'B'] })
+    write({ type: 'extension_ui_request', id: 'ui-2', method: 'confirm', title: 'Sure?', message: 'x', timeout: 30 })
+  },
+  abort: (command) => {
+    respond(command, true)
+    settle('aborted')
+  },
+}
+let buffered = ''
+process.stdin.setEncoding('utf8')
+process.stdin.on('data', (chunk) => {
+  const lines = (buffered + chunk).split('\\n')
+  buffered = lines.pop()
+  for (const line of lines) {
+    const command = JSON.parse(line)
+    const { id, ...request } = command
+    const recorded = command.type === 'extension_ui_response' ? command : request
+    fs.appendFileSync(process.env.FAKE_RECEIVED, JSON.stringify(recorded) + '\\n')
+    handlers[command.type]?.(command)
+  }
+})
+process.stdin.on('end', () => process.exit(0))
+`
+
+function fakeOmo(extraEnv: Record<string, string> = {}) {
+  const received = join(scratch, `received-${crypto.randomUUID()}.jsonl`)
+  writeFileSync(received, '')
+  let launchedArgs: string[] = []
+  let launchedEnv: Record<string, string> = {}
+  let child: ReturnType<SpawnProcess> | undefined
+  const fakeSpawn: SpawnProcess = (_command, args, options) => {
+    launchedArgs = args
+    launchedEnv = options.env
+    child = spawn(process.execPath, ['-e', fakeOmoScript], {
+      cwd: options.cwd,
+      env: { ...process.env, ...options.env, ...extraEnv, FAKE_ARGS: JSON.stringify(args), FAKE_RECEIVED: received },
+      stdio: 'pipe',
+    })
+    return child
+  }
+  return {
+    spawn: fakeSpawn,
+    args: () => launchedArgs,
+    env: () => launchedEnv,
+    exitCode: () => child?.exitCode,
+    received: (): Record<string, unknown>[] =>
+      readFileSync(received, 'utf8')
+        .split('\n')
+        .filter((line) => line !== '')
+        .map((line) => JSON.parse(line)),
+    open: async (overrides: Partial<Extract<ProviderInput, { type: 'session.open' }>>) => {
+      const events: ProviderEvent[] = []
+      const opened = await openOmoSession(fakeSpawn, fsPromises, launch, open(overrides), (event) => events.push(event))
+      if (!opened.ok) throw new Error(opened.error.kind)
+      const session: OmoSession = opened.value
+      return {
+        session,
+        events,
+        turnEvents: () =>
+          events.flatMap((event) => {
+            if (event.type === 'session.prompt_result') return [[event.type, event.clientMessageId, event.result.type]]
+            if (event.type === 'session.turn') return [[event.type, event.state]]
+            return []
+          }),
+      }
+    },
+  }
+}
+
+function open(overrides: Partial<Extract<ProviderInput, { type: 'session.open' }>>) {
+  return {
+    type: 'session.open' as const,
+    requestId: 'open-1',
+    sessionId: 's1',
+    config,
+    history: 'replay' as const,
+    ...overrides,
+  }
+}
+
+function prompt(clientMessageId: string, text: string) {
+  return {
+    clientMessageId,
+    delivery: 'auto' as const,
+    input: { type: 'message' as const, content: [{ type: 'text' as const, text }] },
+  }
+}
+
+async function until(condition: () => boolean) {
+  const deadline = Date.now() + 3000
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error('timed out waiting')
+    await Bun.sleep(5)
+  }
+}
