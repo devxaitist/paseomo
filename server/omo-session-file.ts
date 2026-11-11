@@ -82,7 +82,7 @@ export function toTimelineItems(entries: OmoSessionEntry[]): ProviderTimelineIte
                 id: `tool:${call.id}`,
                 callId: call.id,
                 name: call.name,
-                detail: toolCallDetail(call.name, call.arguments),
+                detail: toToolCallDetail(call.name, call.arguments),
                 status: 'running',
                 error: null,
               })
@@ -127,7 +127,7 @@ export function toTimelineItems(entries: OmoSessionEntry[]): ProviderTimelineIte
   return items
 }
 
-function toolCallDetail(name: string, args: JsonValue): ProviderToolCallDetail {
+export function toToolCallDetail(name: string, args: JsonValue): ProviderToolCallDetail {
   const input = asJsonObject(args)
   if (name === 'read' && typeof input?.path === 'string') {
     return {

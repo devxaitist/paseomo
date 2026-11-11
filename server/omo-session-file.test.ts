@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { parseOmoSessionEntry, parseOmoSessionFile, toTimelineItems } from './omo-session-file'
+import { parseOmoSessionEntry, parseOmoSessionFile, toTimelineItems, toToolCallDetail } from './omo-session-file'
 
 describe('parseOmoSessionEntry', () => {
   test('reads a compaction entry as a compaction summary message', () => {
@@ -85,6 +85,22 @@ describe('toTimelineItems', () => {
         error: 'no such file',
       },
     ])
+  })
+})
+
+describe('toToolCallDetail', () => {
+  test('reads the line range of a read call and keeps the arguments of a tool it does not describe', () => {
+    expect(toToolCallDetail('read', { path: '/notes.txt', offset: 10, limit: 5 })).toEqual({
+      type: 'read',
+      filePath: '/notes.txt',
+      offset: 10,
+      limit: 5,
+    })
+    expect(toToolCallDetail('edit', { path: '/notes.txt', oldText: 'a', newText: 'b' })).toEqual({
+      type: 'unknown',
+      input: { path: '/notes.txt', oldText: 'a', newText: 'b' },
+      output: null,
+    })
   })
 })
 
