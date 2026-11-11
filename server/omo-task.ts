@@ -1,6 +1,7 @@
 import type { ProviderEvent } from '@getpaseo/plugin/server/provider'
 import type { JsonValue } from '@getpaseo/protocol/agent-types'
 import { match } from 'ts-pattern'
+import type { TaskLiveness } from '../shared/board'
 import type { ParseError, Result } from '../shared/result'
 import { asJsonObject } from './json'
 
@@ -36,7 +37,6 @@ export type HostSessions =
   | { kind: 'unreachable' }
   | { kind: 'unknown'; reason: string }
 export type ParentLiveness = ReadonlyMap<string, { kind: 'live'; since: string } | { kind: 'closed' }>
-export type TaskLiveness = 'alive' | 'orphaned' | 'unknown'
 export type TaskView =
   | { readable: true; task: OmoTask; liveness?: TaskLiveness }
   | { readable: false; taskId?: string; reason: string }
