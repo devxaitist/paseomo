@@ -1,0 +1,12 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "categories": {
+    "correctness": "error"
+  },
+  "rules": {
+    "eslint/no-unused-vars": ["error", { "args": "none", "varsIgnorePattern": "^_" }],
+    "eslint/prefer-const": "error",
+    "eslint/eqeqeq": ["error", "smart"]
+  },
+  "ignorePatterns": ["node_modules", "dist", "*.md"]
+}

@@ -1,0 +1,8 @@
+{
+  "id": "paseomo",
+  "name": "paseomo",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.15.3"
+  }
+}
