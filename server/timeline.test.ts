@@ -98,9 +98,33 @@ describe('applyToTimeline', () => {
       { type: 'session.notice', sessionId: 's', notice: { severity: 'warning', description: 'invalid server config' } },
     ])
   })
+
+  test('warns when our extension fails inside OmO and ignores the errors of other extensions', () => {
+    const { events } = run(start, [
+      omo({ type: 'extension_error', extensionPath: '/plugin/omo-extension.ts', message: 'boom' }),
+      omo({ type: 'extension_error', extensionPath: '/other/extension.ts', message: 'other' }),
+    ])
+    expect(events).toEqual([
+      {
+        type: 'session.notice',
+        sessionId: 's',
+        notice: {
+          id: 'paseo-extension-error',
+          severity: 'warning',
+          title: 'Paseo tools failed inside OmO',
+          description: 'boom',
+        },
+      },
+    ])
+  })
 })
 
-const start: TimelineState = { sessionId: 's', nextMessageSeq: 1, runningTools: new Map() }
+const start: TimelineState = {
+  sessionId: 's',
+  extensionPath: '/plugin/omo-extension.ts',
+  nextMessageSeq: 1,
+  runningTools: new Map(),
+}
 
 function omo(event: OmoEvent): SessionInput {
   return { kind: 'omo_event', event }
