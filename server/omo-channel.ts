@@ -1,13 +1,27 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import type * as fsPromises from 'node:fs/promises'
+import type { Socket } from 'node:net'
 import type { JsonValue } from '@getpaseo/protocol/agent-types'
 import { match } from 'ts-pattern'
-import type { Result } from '../shared/result'
+import type { ParseError, Result } from '../shared/result'
 import type { JsonObject } from './json'
+import { readOmoHostKey } from './omo-host-key'
 import { type OmoEvent, parseOmoLine } from './omo-line'
+import { parseOmoProtocolInfo } from './omo-protocol-info'
 import type { OmoSessionRef } from './omo-session-ref'
 import type { OmoUiReply } from './omo-ui'
 
 export type OmoRequestError = { kind: 'closed' } | { kind: 'failed'; reason: string }
+export type OmoReadError =
+  | { kind: 'request_failed'; command: string; error: OmoRequestError }
+  | { kind: 'response_unreadable'; command: string; reason: string }
+export type ConnectSocket = (path: string) => Socket
+export type ConnectError =
+  | { kind: 'unreachable'; socketPath: string }
+  | { kind: 'host_identity_unproven' }
+  | { kind: 'unsafe_key_record'; reason: string }
+  | OmoReadError
 export type OmoChannelClose = { kind: 'exited'; code: number | null; stderrTail?: string } | { kind: 'disconnected' }
 export type OmoChannelInput =
   | { kind: 'event'; sessionId?: string; event: OmoEvent }
@@ -123,8 +137,100 @@ export function replyToOmoUi(channel: OmoChannel, reply: OmoUiReply): Result<voi
   return channel.send(JSON.stringify({ type: 'extension_ui_response', id: reply.requestId, ...answer }))
 }
 
+export async function readOmoAnswer<T>(
+  channel: OmoChannel,
+  command: OmoCommand,
+  parse: (data: JsonValue) => Result<T, ParseError>,
+  deadlineMs: number | undefined,
+): Promise<Result<T, OmoReadError>> {
+  const answer = await channel.request(command, deadlineMs)
+  if (!answer.ok) return { ok: false, error: { kind: 'request_failed', command: command.type, error: answer.error } }
+  const parsed = parse(answer.value)
+  if (!parsed.ok) {
+    return { ok: false, error: { kind: 'response_unreadable', command: command.type, reason: parsed.error.reason } }
+  }
+  return parsed
+}
+
+export async function connectOmoHost(
+  connect: ConnectSocket,
+  fs: Pick<typeof fsPromises, 'lstat' | 'open'>,
+  socketPath: string,
+  agentDir: string,
+): Promise<Result<OmoChannel, ConnectError>> {
+  const socket = connect(socketPath)
+  const connected = await new Promise<boolean>((resolve) => {
+    socket.once('connect', () => resolve(true))
+    socket.on('error', () => {
+      resolve(false)
+      socket.destroy()
+    })
+  })
+  if (!connected) return { ok: false, error: { kind: 'unreachable', socketPath } }
+  const closed = new Promise<OmoChannelClose>((resolve) =>
+    socket.once('close', () => resolve({ kind: 'disconnected' })),
+  )
+  const channel = openChannel({
+    output: socket,
+    write: (text) => {
+      if (!socket.writable) return false
+      socket.write(text)
+      return true
+    },
+    closed,
+    shutdown: async () => {
+      socket.end()
+      const destroy = setTimeout(() => socket.destroy(), closeGraceMs)
+      await closed
+      clearTimeout(destroy)
+    },
+  })
+  const fail = async (error: ConnectError): Promise<Result<OmoChannel, ConnectError>> => {
+    await channel.close()
+    return { ok: false, error }
+  }
+
+  const clientNonce = randomBytes(32).toString('hex')
+  const info = await readOmoAnswer(
+    channel,
+    { type: 'get_protocol_info', auth: { client_nonce: clientNonce } },
+    parseOmoProtocolInfo,
+    hostDeadlineMs,
+  )
+  if (!info.ok) return fail(info.error)
+  const auth = info.value.auth
+  if (!auth) return { ok: true, value: channel }
+  const key = await readOmoHostKey(fs, agentDir, auth.launchId)
+  if (!key.ok) {
+    return match(key.error)
+      .with({ kind: 'missing' }, async (): Promise<Result<OmoChannel, ConnectError>> => {
+        console.warn(`paseomo: OmO host ${socketPath} has no key record under ${agentDir}, connecting without a proof`)
+        return { ok: true, value: channel }
+      })
+      .with({ kind: 'unsafe' }, ({ reason }) => fail({ kind: 'unsafe_key_record', reason }))
+      .exhaustive()
+  }
+  const hostKey = key.value
+  const proof = (label: string, first: string, second: string) =>
+    createHmac('sha256', hostKey).update([label, auth.launchId, first, second].join('\n'), 'utf8').digest()
+  if (
+    !timingSafeEqual(proof('senpi-rpc-server', clientNonce, auth.serverNonce), Buffer.from(auth.serverProof, 'hex'))
+  ) {
+    return fail({ kind: 'host_identity_unproven' })
+  }
+  const authenticated = await readOmoAnswer(
+    channel,
+    { type: 'authenticate', client_proof: proof('senpi-rpc-client', auth.serverNonce, clientNonce).toString('hex') },
+    (): Result<undefined, ParseError> => ({ ok: true, value: undefined }),
+    hostDeadlineMs,
+  )
+  if (!authenticated.ok) return fail(authenticated.error)
+  return { ok: true, value: channel }
+}
+
 const stderrTailLength = 2000
 const closeGraceMs = 10_000
+const hostDeadlineMs = 10_000
 
 function openChannel(io: {
   output: NodeJS.ReadableStream

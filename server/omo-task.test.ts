@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import type { TaskLiveness } from '../shared/board'
 import type { JsonObject } from './json'
 import {
   findTaskLiveness,
@@ -6,6 +7,8 @@ import {
   type OmoTask,
   parseOmoTask,
   parseWorkerSessions,
+  subagentSessionId,
+  type TaskView,
   toSubagentEvents,
 } from './omo-task'
 
@@ -67,6 +70,7 @@ describe('findTaskLiveness', () => {
       ],
       parents,
       new Map(),
+      new Date('2026-11-11T03:00:00.000Z'),
     )
     expect(Object.fromEntries(liveness)).toEqual({
       st_new: 'alive',
@@ -96,6 +100,7 @@ describe('findTaskLiveness', () => {
       ],
       new Map(),
       hosts,
+      new Date('2026-11-11T03:00:00.000Z'),
     )
     expect(Object.fromEntries(liveness)).toEqual({
       st_listed: 'alive',
@@ -106,40 +111,122 @@ describe('findTaskLiveness', () => {
       st_unqueried: 'unknown',
     })
   })
+
+  test('does not call a shard task disconnected while its host may still be starting it', () => {
+    const hosts = new Map<string, HostSessions>([
+      ['listed-parent', { kind: 'listed', workers: [] }],
+      ['gone-parent', { kind: 'unreachable' }],
+    ])
+    const tasks = [
+      task('st_unlisted', 'shard', 'running', 'listed-parent', '2026-11-11T02:00:00.000Z'),
+      task('st_hostless', 'shard', 'running', 'gone-parent', '2026-11-11T02:00:00.000Z'),
+    ]
+    const early = findTaskLiveness(tasks, new Map(), hosts, new Date('2026-11-11T02:00:10.000Z'))
+    const late = findTaskLiveness(tasks, new Map(), hosts, new Date('2026-11-11T02:00:40.000Z'))
+    expect([Object.fromEntries(early), Object.fromEntries(late)]).toEqual([
+      { st_unlisted: 'unknown', st_hostless: 'unknown' },
+      { st_unlisted: 'orphaned', st_hostless: 'orphaned' },
+    ])
+  })
+})
+
+describe('subagentSessionId', () => {
+  test('keeps subtasks of two parents apart even when OmO gives them the same task id', () => {
+    expect(subagentSessionId('parent-a', 'st_01a1cb0d')).not.toBe(subagentSessionId('parent-b', 'st_01a1cb0d'))
+  })
 })
 
 describe('toSubagentEvents', () => {
   const parent = { sessionId: 'paseo-parent', cwd: '/work' }
 
-  test('opens the subagent and starts its turn the first time a task appears', () => {
-    expect(toSubagentEvents(parent, undefined, task('st_1', 'shard', 'running', 'p'))).toEqual([
+  test('opens the subagent with its state the first time a task appears, warning when it already looks gone', () => {
+    expect(toSubagentEvents(parent, undefined, view('running', 'orphaned'))).toEqual([
       {
         type: 'session.opened',
-        sessionId: 'task:st_1',
+        sessionId: 'task:paseo-parent:st_1',
         parentSessionId: 'paseo-parent',
         capabilities: [],
         restoration: 'parent',
         cwd: '/work',
+        title: 'Count lines',
       },
-      { type: 'session.turn', sessionId: 'task:st_1', turnId: 'task:st_1', state: 'started' },
+      { type: 'session.turn', sessionId: 'task:paseo-parent:st_1', turnId: 'task:paseo-parent:st_1', state: 'started' },
+      notice('liveness', 'warning', 'Disconnected', 'The process running this subtask is gone'),
+    ])
+    expect(toSubagentEvents(parent, undefined, view('completed')).map((event) => event.type)).toEqual([
+      'session.opened',
+      'session.turn',
     ])
   })
 
-  test('ends the turn by the final status and stays quiet while the task keeps running', () => {
-    expect(toSubagentEvents(parent, 'pending', task('st_1', 'shard', 'running', 'p'))).toEqual([])
-    expect(
-      toSubagentEvents(parent, 'running', { ...task('st_1', 'shard', 'lost', 'p'), errorMessage: 'host died' }),
-    ).toEqual([
+  test('ends the turn by the final status, stays quiet while it keeps running and clears the liveness notice', () => {
+    expect(toSubagentEvents(parent, view('pending', 'orphaned'), view('running', 'orphaned'))).toEqual([])
+    expect(toSubagentEvents(parent, view('running', 'orphaned'), view('lost'))).toEqual([
       {
         type: 'session.turn',
-        sessionId: 'task:st_1',
-        turnId: 'task:st_1',
+        sessionId: 'task:paseo-parent:st_1',
+        turnId: 'task:paseo-parent:st_1',
         state: 'failed',
         error: { message: 'host died' },
       },
+      {
+        type: 'session.notice',
+        sessionId: 'task:paseo-parent:st_1',
+        notice: { id: 'liveness', severity: 'info', title: 'Running', dismissed: true },
+      },
     ])
-    expect(toSubagentEvents(parent, 'running', task('st_1', 'shard', 'cancelled', 'p'))).toEqual([
-      { type: 'session.turn', sessionId: 'task:st_1', turnId: 'task:st_1', state: 'canceled' },
+  })
+
+  test('moves the liveness notice between not confirmed, disconnected and running', () => {
+    expect(toSubagentEvents(parent, view('running', 'alive'), view('running', 'unknown'))).toEqual([
+      notice('liveness', 'info', 'Not confirmed', 'Could not confirm that this subtask still runs'),
+    ])
+    expect(toSubagentEvents(parent, view('running', 'unknown'), view('running', 'orphaned'))).toEqual([
+      notice('liveness', 'warning', 'Disconnected', 'The process running this subtask is gone'),
+    ])
+    expect(toSubagentEvents(parent, view('running', 'orphaned'), view('running', 'alive'))).toEqual([
+      {
+        type: 'session.notice',
+        sessionId: 'task:paseo-parent:st_1',
+        notice: { id: 'liveness', severity: 'info', title: 'Running', dismissed: true },
+      },
+    ])
+  })
+
+  test('shows a record it cannot read on the subagent and clears that once the record reads again', () => {
+    const unreadable = { readable: false as const, taskId: 'st_1', reason: 'unknown status "zombie"' }
+    expect(toSubagentEvents(parent, undefined, unreadable)).toEqual([
+      expect.objectContaining({ type: 'session.opened', sessionId: 'task:paseo-parent:st_1' }),
+      notice('unreadable', 'warning', 'Could not read this subtask', 'unknown status "zombie"'),
+    ])
+    expect(toSubagentEvents(parent, unreadable, unreadable)).toEqual([])
+    expect(toSubagentEvents(parent, unreadable, view('running', 'alive'))).toEqual([
+      { type: 'session.turn', sessionId: 'task:paseo-parent:st_1', turnId: 'task:paseo-parent:st_1', state: 'started' },
+      {
+        type: 'session.notice',
+        sessionId: 'task:paseo-parent:st_1',
+        notice: { id: 'unreadable', severity: 'info', title: 'Read this subtask again', dismissed: true },
+      },
+      {
+        type: 'session.notice',
+        sessionId: 'task:paseo-parent:st_1',
+        notice: { id: 'liveness', severity: 'info', title: 'Running', dismissed: true },
+      },
+    ])
+  })
+
+  test('puts a record without a task id on the parent', () => {
+    expect(toSubagentEvents(parent, undefined, { readable: false, reason: 'task has no task_id' })).toEqual([
+      {
+        type: 'session.notice',
+        sessionId: 'paseo-parent',
+        notice: {
+          id: 'subtask-unreadable',
+          severity: 'warning',
+          title: 'Could not read a subtask',
+          description: 'task has no task_id',
+        },
+      },
     ])
   })
 })
@@ -167,4 +254,17 @@ function task(
   createdAt = '2026-11-11T02:00:00.000Z',
 ): OmoTask {
   return { taskId, parentSessionId, status, hosting, createdAt, updatedAt: createdAt }
+}
+
+function view(status: OmoTask['status'], liveness?: TaskLiveness): TaskView {
+  const base = { ...task('st_1', 'shard', status, 'p'), summary: 'Count lines', errorMessage: 'host died' }
+  return { readable: true, task: base, ...(liveness ? { liveness } : {}) }
+}
+
+function notice(id: string, severity: 'info' | 'warning', title: string, description?: string) {
+  return {
+    type: 'session.notice' as const,
+    sessionId: 'task:paseo-parent:st_1',
+    notice: { id, severity, title, ...(description ? { description } : {}) },
+  }
 }

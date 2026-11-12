@@ -3,22 +3,31 @@ import type { ParseError, Result } from '../shared/result'
 import { asJsonObject } from './json'
 import type { OmoModelRef } from './omo-models'
 
-export type OmoState = { sessionFile: string | null; model: OmoModelRef | null; thinkingLevel: string }
+export type OmoState = {
+  sessionId: string
+  sessionFile: string | null
+  model: OmoModelRef | null
+  thinkingLevel: string
+}
 
 export function parseOmoState(data: JsonValue): Result<OmoState, ParseError> {
   const state = asJsonObject(data)
   if (!state) return { ok: false, error: { reason: 'get_state answer is not an object' } }
-  const { thinkingLevel } = state
+  const { sessionId, thinkingLevel } = state
+  if (typeof sessionId !== 'string') return { ok: false, error: { reason: 'get_state answer has no sessionId' } }
   const sessionFile = state.sessionFile ?? null
   if (sessionFile !== null && typeof sessionFile !== 'string') {
     return { ok: false, error: { reason: 'get_state answer has a sessionFile that is not a path' } }
   }
   if (typeof thinkingLevel !== 'string')
     return { ok: false, error: { reason: 'get_state answer has no thinkingLevel' } }
-  if (state.model === null) return { ok: true, value: { sessionFile, model: null, thinkingLevel } }
+  if (state.model === null) return { ok: true, value: { sessionId, sessionFile, model: null, thinkingLevel } }
   const model = asJsonObject(state.model)
   if (typeof model?.provider !== 'string' || typeof model.id !== 'string') {
     return { ok: false, error: { reason: 'get_state answer has a model without provider and id' } }
   }
-  return { ok: true, value: { sessionFile, model: { provider: model.provider, id: model.id }, thinkingLevel } }
+  return {
+    ok: true,
+    value: { sessionId, sessionFile, model: { provider: model.provider, id: model.id }, thinkingLevel },
+  }
 }
