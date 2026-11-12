@@ -61,6 +61,31 @@ describe('watchOmoSubagents', () => {
     ])
   })
 
+  test('fails the unanswered tool call of a subtask that ends while its conversation file stays the same', async () => {
+    const project = projectFolder()
+    const watched = await watch(project)
+    watched.subagents.update([item('st_1', { status: 'running' })])
+    await until(() => watched.events.some((event) => event.type === 'session.turn'))
+    writeConversation(project, 'st_1', 'list files', {
+      type: 'message',
+      id: 'e2',
+      parentId: 'e1',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'call_1', name: 'bash', arguments: { command: 'ls' } }],
+      },
+    })
+    const toolStates = () =>
+      watched.events.flatMap((event) =>
+        event.type === 'timeline.item' && event.item.type === 'tool_call' ? [event.item.status] : [],
+      )
+    await until(() => toolStates().length === 1, 5000)
+    watched.subagents.update([item('st_1', { status: 'completed' })])
+    await until(() => toolStates().length === 2)
+    watched.subagents.close()
+    expect(toolStates()).toEqual(['running', 'failed'])
+  })
+
   test('marks a subtask running inside the parent as disconnected once the parent OmO closes', async () => {
     const watched = await watch(projectFolder())
     watched.subagents.update([item('st_1', { status: 'running' })])
@@ -155,7 +180,7 @@ function writeTask(project: string, task: Record<string, string>) {
   writeFileSync(join(project, 'senpi-task', 'tasks', `${task.task_id}.json`), JSON.stringify(task))
 }
 
-function writeConversation(project: string, taskId: string, text: string) {
+function writeConversation(project: string, taskId: string, text: string, ...after: object[]) {
   const dir = join(project, 'senpi-task', 'children', taskId, 'sessions', taskId)
   mkdirSync(dir, { recursive: true })
   const file = join(
@@ -170,7 +195,7 @@ function writeConversation(project: string, taskId: string, text: string) {
     cwd: '/work',
   }
   const message = { type: 'message', id: 'e1', parentId: null, message: { role: 'user', content: text, timestamp: 0 } }
-  appendFileSync(file, `${JSON.stringify(header)}\n${JSON.stringify(message)}\n`)
+  appendFileSync(file, `${[header, message, ...after].map((line) => JSON.stringify(line)).join('\n')}\n`)
 }
 
 function worker(taskId: string) {

@@ -6,7 +6,7 @@ import { match } from 'ts-pattern'
 import { asJsonObject, parseJsonText } from './json'
 import { type ConnectSocket, connectOmoHost, readOmoAnswer } from './omo-channel'
 import { shardSocketPath } from './omo-paths'
-import { parseOmoSessionFile, toTimelineItems } from './omo-session-file'
+import { failRunningToolCalls, parseOmoSessionFile, toTimelineItems } from './omo-session-file'
 import {
   findTaskLiveness,
   type HostSessions,
@@ -138,13 +138,15 @@ export async function watchOmoSubagents(
     const path = join(dir, name)
     try {
       const stat = await fs.stat(path)
-      const version = `${stat.size}:${stat.mtimeMs}`
+      const active = isActive(task)
+      const version = `${stat.size}:${stat.mtimeMs}:${active}`
       if (files.get(task.taskId) === version) return
       files.set(task.taskId, version)
       const entries = parseOmoSessionFile(await fs.readFile(path, 'utf8'))
       if (!entries.ok) return showConversationFailure(task.taskId, entries.error.reason)
       showConversationFailure(task.taskId, undefined)
-      for (const item of toTimelineItems(entries.value))
+      const items = toTimelineItems(entries.value)
+      for (const item of active ? items : failRunningToolCalls(items, 'The subtask ended before the tool finished'))
         emit({ type: 'timeline.item', sessionId: subagentSessionId(parent.sessionId, task.taskId), item })
     } catch (error) {
       showConversationFailure(task.taskId, error instanceof Error ? error.message : String(error))

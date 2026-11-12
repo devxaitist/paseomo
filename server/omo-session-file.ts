@@ -127,6 +127,13 @@ export function toTimelineItems(entries: OmoSessionEntry[]): ProviderTimelineIte
   return items
 }
 
+export function failRunningToolCalls(items: ProviderTimelineItem[], error: string): ProviderTimelineItem[] {
+  return items.map(
+    (item): ProviderTimelineItem =>
+      item.type === 'tool_call' && item.status === 'running' ? { ...item, status: 'failed', error } : item,
+  )
+}
+
 export function toToolCallDetail(name: string, args: JsonValue): ProviderToolCallDetail {
   const input = asJsonObject(args)
   if (name === 'read' && typeof input?.path === 'string') {

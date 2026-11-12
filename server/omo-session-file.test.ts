@@ -1,5 +1,11 @@
 import { describe, expect, test } from 'bun:test'
-import { parseOmoSessionEntry, parseOmoSessionFile, toTimelineItems, toToolCallDetail } from './omo-session-file'
+import {
+  failRunningToolCalls,
+  parseOmoSessionEntry,
+  parseOmoSessionFile,
+  toTimelineItems,
+  toToolCallDetail,
+} from './omo-session-file'
 
 describe('parseOmoSessionEntry', () => {
   test('reads a compaction entry as a compaction summary message', () => {
@@ -84,6 +90,39 @@ describe('toTimelineItems', () => {
         status: 'failed',
         error: 'no such file',
       },
+    ])
+  })
+})
+
+describe('failRunningToolCalls', () => {
+  test('fails the tool calls that never got a result and leaves every other item as it was', () => {
+    const parsed = parseOmoSessionFile(
+      lines(
+        header,
+        userEntry('u1', null, 'list files'),
+        {
+          type: 'message',
+          id: 'x1',
+          parentId: 'u1',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'toolCall', id: 'call_done', name: 'bash', arguments: { command: 'ls' } },
+              { type: 'toolCall', id: 'call_open', name: 'read', arguments: { path: '/notes.txt' } },
+            ],
+          },
+        },
+        toolResultEntry('r1', 'x1', 'call_done', 'notes.txt', false),
+      ),
+    )
+    if (!parsed.ok) throw new Error(parsed.error.reason)
+    const items = failRunningToolCalls(toTimelineItems(parsed.value), 'OmO closed before the tool finished')
+    expect(
+      items.map((item) => (item.type === 'tool_call' ? [item.callId, item.status, item.error] : [item.type])),
+    ).toEqual([
+      ['user_message'],
+      ['call_done', 'completed', null],
+      ['call_open', 'failed', 'OmO closed before the tool finished'],
     ])
   })
 })
