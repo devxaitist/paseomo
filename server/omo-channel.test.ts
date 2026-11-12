@@ -1,14 +1,20 @@
 import { afterAll, describe, expect, test } from 'bun:test'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createHmac, randomUUID } from 'node:crypto'
+import * as fsPromises from 'node:fs/promises'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { JsonObject } from './json'
 import {
+  connectOmoHost,
   launchOmo,
   mcpServersEnvName,
   type OmoChannel,
   type OmoChannelInput,
   type OmoLaunch,
+  readOmoAnswer,
   replyToOmoUi,
   type SpawnProcess,
 } from './omo-channel'
@@ -136,8 +142,149 @@ describe('replyToOmoUi', () => {
   })
 })
 
+describe('readOmoAnswer', () => {
+  test('tells a refused request apart from an answer it cannot read', async () => {
+    const channel = await launched(fakeOmo(), undefined, {})
+    const readType = (data: unknown) =>
+      typeof data === 'object' && data !== null && 'type' in data && data.type === 'get_state'
+        ? { ok: true as const, value: 'state' }
+        : { ok: false as const, error: { reason: 'not a state' } }
+    const [read, refused, unreadable] = await Promise.all([
+      readOmoAnswer(channel, { type: 'get_state' }, readType, 5000),
+      readOmoAnswer(channel, { type: 'refuse' }, readType, 5000),
+      readOmoAnswer(channel, { type: 'get_commands' }, readType, 5000),
+    ])
+    await channel.close()
+    expect([read, refused, unreadable]).toEqual([
+      { ok: true, value: 'state' },
+      { ok: false, error: { kind: 'request_failed', command: 'refuse', error: { kind: 'failed', reason: 'refused' } } },
+      { ok: false, error: { kind: 'response_unreadable', command: 'get_commands', reason: 'not a state' } },
+    ])
+  })
+})
+
+describe('connectOmoHost', () => {
+  test('proves the host key before the first command and then talks over the channel', async () => {
+    const agentDir = agentFolder({ record: true })
+    const host = await fakeHost({ agentDir, proof: 'correct' })
+    const connected = await connectOmoHost(connectAfterListeners, fsPromises, host.socketPath, agentDir)
+    if (!connected.ok) throw new Error(connected.error.kind)
+    const listed = await connected.value.request({ type: 'list_sessions', include_workers: true }, 5000)
+    await connected.value.close()
+    host.close()
+    expect(listed).toEqual({ ok: true, value: { sessions: [] } })
+    expect(host.received()).toEqual(['get_protocol_info', 'authenticate', 'list_sessions'])
+    expect(host.authenticated()).toBe(true)
+  })
+
+  test('refuses a host that cannot prove the key or whose key record is unsafe, without sending a proof', async () => {
+    const agentDir = agentFolder({ record: true })
+    const impostor = await fakeHost({ agentDir, proof: 'wrong' })
+    const unproven = await connectOmoHost(connectAfterListeners, fsPromises, impostor.socketPath, agentDir)
+    const exposed = agentFolder({ record: true })
+    chmodSync(join(exposed, 'rpc', 'keys', launchId), 0o644)
+    const host = await fakeHost({ agentDir: exposed, proof: 'correct' })
+    const unsafe = await connectOmoHost(connectAfterListeners, fsPromises, host.socketPath, exposed)
+    impostor.close()
+    host.close()
+    expect(unproven).toEqual({ ok: false, error: { kind: 'host_identity_unproven' } })
+    expect(unsafe).toEqual({ ok: false, error: { kind: 'unsafe_key_record', reason: expect.any(String) } })
+    expect([impostor.received(), host.received()]).toEqual([['get_protocol_info'], ['get_protocol_info']])
+  })
+
+  test('connects without a proof to a host that sends no challenge or whose key record is missing', async () => {
+    const agentDir = agentFolder({ record: false })
+    const legacy = await fakeHost({ agentDir, proof: 'none' })
+    const unrecorded = await fakeHost({ agentDir, proof: 'correct' })
+    const results = await Promise.all(
+      [legacy, unrecorded].map((host) => connectOmoHost(connectAfterListeners, fsPromises, host.socketPath, agentDir)),
+    )
+    for (const result of results) if (result.ok) await result.value.close()
+    legacy.close()
+    unrecorded.close()
+    expect(results.map((result) => result.ok)).toEqual([true, true])
+    expect([legacy.received(), unrecorded.received()]).toEqual([['get_protocol_info'], ['get_protocol_info']])
+  })
+
+  test('reports a socket nobody listens on as unreachable', async () => {
+    const socketPath = join(scratch, 'nobody.sock')
+    expect(await connectOmoHost(connectAfterListeners, fsPromises, socketPath, scratch)).toEqual({
+      ok: false,
+      error: { kind: 'unreachable', socketPath },
+    })
+  })
+})
+
 const scratch = mkdtempSync(join(tmpdir(), 'paseomo-channel-'))
 afterAll(() => rmSync(scratch, { recursive: true, force: true }))
+
+const launchId = '0a000000-0000-4000-8000-000000000001'
+const hostKey = Buffer.from('ef'.repeat(32), 'hex')
+
+function agentFolder({ record }: { record: boolean }): string {
+  const agentDir = mkdtempSync(join(scratch, 'agent-'))
+  mkdirSync(join(agentDir, 'rpc', 'keys'), { recursive: true })
+  chmodSync(agentDir, 0o700)
+  chmodSync(join(agentDir, 'rpc'), 0o755)
+  chmodSync(join(agentDir, 'rpc', 'keys'), 0o700)
+  if (record) {
+    writeFileSync(
+      join(agentDir, 'rpc', 'keys', launchId),
+      JSON.stringify({ version: 1, launch_id: launchId, key: hostKey.toString('hex') }),
+      { mode: 0o600 },
+    )
+  }
+  return agentDir
+}
+
+async function fakeHost({ agentDir, proof }: { agentDir: string; proof: 'correct' | 'wrong' | 'none' }) {
+  const socketPath = join(scratch, `${randomUUID().slice(0, 8)}.sock`)
+  const received: string[] = []
+  let authenticated = false
+  const serverNonce = 'ab'.repeat(32)
+  const hmac = (parts: string[]) => createHmac('sha256', hostKey).update(parts.join('\n'), 'utf8').digest('hex')
+  const server = createServer((socket) => {
+    let buffered = ''
+    let clientNonce = ''
+    socket.setEncoding('utf8')
+    socket.on('data', (chunk: string) => {
+      const lines = (buffered + chunk).split('\n')
+      buffered = lines.pop() ?? ''
+      for (const line of lines) {
+        const command: JsonObject = JSON.parse(line)
+        received.push(String(command.type))
+        const respond = (data: JsonObject, success = true) =>
+          socket.write(
+            `${JSON.stringify({ type: 'response', id: command.id, command: command.type, success, data, error: 'auth_failed' })}\n`,
+          )
+        if (command.type === 'get_protocol_info') {
+          const auth = command.auth
+          clientNonce =
+            typeof auth === 'object' && auth !== null && !Array.isArray(auth) ? String(auth.client_nonce) : ''
+          const serverProof =
+            proof === 'wrong' ? 'cd'.repeat(32) : hmac(['senpi-rpc-server', launchId, clientNonce, serverNonce])
+          respond(
+            proof === 'none'
+              ? { agentDir }
+              : { agentDir, auth: { launch_id: launchId, server_nonce: serverNonce, server_proof: serverProof } },
+          )
+        } else if (command.type === 'authenticate') {
+          authenticated = command.client_proof === hmac(['senpi-rpc-client', launchId, serverNonce, clientNonce])
+          respond({}, authenticated)
+        } else {
+          respond({ sessions: [] })
+        }
+      }
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(socketPath, resolve))
+  return {
+    socketPath,
+    received: () => received,
+    authenticated: () => authenticated,
+    close: () => server.close(),
+  }
+}
 
 const launch: OmoLaunch = {
   command: 'omo',
@@ -218,4 +365,10 @@ async function drain(channel: OmoChannel): Promise<OmoChannelInput[]> {
   const inputs: OmoChannelInput[] = []
   for await (const input of channel.inputs) inputs.push(input)
   return inputs
+}
+
+function connectAfterListeners(path: string): Socket {
+  const socket = new Socket()
+  setImmediate(() => socket.connect(path))
+  return socket
 }

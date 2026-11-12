@@ -98,6 +98,7 @@ export function findTaskLiveness(
   tasks: OmoTask[],
   parents: ParentLiveness,
   hosts: ReadonlyMap<string, HostSessions>,
+  now: Date,
 ): ReadonlyMap<string, TaskLiveness> {
   const liveness = new Map<string, TaskLiveness>()
   for (const task of tasks) {
@@ -112,12 +113,13 @@ export function findTaskLiveness(
       .with('shard', (): TaskLiveness => {
         const host = hosts.get(task.parentSessionId)
         if (!host) return 'unknown'
+        const starting = now.getTime() - Date.parse(task.createdAt) < shardStartGraceMs
         return match(host)
-          .with({ kind: 'unreachable' }, (): TaskLiveness => 'orphaned')
+          .with({ kind: 'unreachable' }, (): TaskLiveness => (starting ? 'unknown' : 'orphaned'))
           .with({ kind: 'unknown' }, (): TaskLiveness => 'unknown')
           .with({ kind: 'listed' }, ({ workers }): TaskLiveness => {
             if (workers.some((worker) => worker.taskId === task.taskId)) return 'alive'
-            return task.status === 'running' ? 'orphaned' : 'unknown'
+            return task.status === 'running' && !starting ? 'orphaned' : 'unknown'
           })
           .exhaustive()
       })
@@ -127,13 +129,42 @@ export function findTaskLiveness(
   return liveness
 }
 
+export function subagentSessionId(parentSessionId: string, taskId: string): string {
+  return `task:${parentSessionId}:${taskId}`
+}
+
 export function toSubagentEvents(
   parent: { sessionId: string; cwd: string },
-  previous: OmoTaskStatus | undefined,
-  next: OmoTask,
+  previous: TaskView | undefined,
+  next: TaskView,
 ): ProviderEvent[] {
-  if (previous === next.status) return []
-  const sessionId = `task:${next.taskId}`
+  const taskId = next.readable ? next.task.taskId : next.taskId
+  if (taskId === undefined) {
+    return [
+      {
+        type: 'session.notice',
+        sessionId: parent.sessionId,
+        notice: {
+          id: 'subtask-unreadable',
+          severity: 'warning',
+          title: 'Could not read a subtask',
+          ...(next.readable ? {} : { description: next.reason }),
+        },
+      },
+    ]
+  }
+  const sessionId = subagentSessionId(parent.sessionId, taskId)
+  const notice = (
+    id: string,
+    severity: 'info' | 'warning',
+    title: string,
+    description?: string,
+    dismissed?: true,
+  ): ProviderEvent => ({
+    type: 'session.notice',
+    sessionId,
+    notice: { id, severity, title, ...(description ? { description } : {}), ...(dismissed ? { dismissed } : {}) },
+  })
   const opened: ProviderEvent[] =
     previous === undefined
       ? [
@@ -144,28 +175,58 @@ export function toSubagentEvents(
             capabilities: [],
             restoration: 'parent',
             cwd: parent.cwd,
-            ...(next.summary ? { title: next.summary } : {}),
-            ...(next.agentType ? { description: next.agentType } : {}),
+            ...(next.readable && next.task.summary ? { title: next.task.summary } : {}),
+            ...(next.readable && next.task.agentType ? { description: next.task.agentType } : {}),
           },
         ]
       : []
+  if (!next.readable) {
+    if (previous?.readable === false && previous.reason === next.reason) return opened
+    return [...opened, notice('unreadable', 'warning', 'Could not read this subtask', next.reason)]
+  }
+
+  const { task, liveness } = next
+  const previousStatus = previous?.readable ? previous.task.status : undefined
   const turn = (state: 'started' | 'completed' | 'failed' | 'canceled'): ProviderEvent => ({
     type: 'session.turn',
     sessionId,
     turnId: sessionId,
     state,
-    ...(state === 'failed' ? { error: { message: next.errorMessage ?? next.status } } : {}),
+    ...(state === 'failed' ? { error: { message: task.errorMessage ?? task.status } } : {}),
   })
-  const wasActive = previous === 'pending' || previous === 'running' || previous === 'paused'
-  const state = match(next.status)
-    .with('pending', 'running', 'paused', () => (wasActive ? undefined : turn('started')))
-    .with('completed', () => turn('completed'))
-    .with('error', 'interrupted', 'lost', () => turn('failed'))
-    .with('cancelled', () => turn('canceled'))
+  const wasActive = previousStatus === 'pending' || previousStatus === 'running' || previousStatus === 'paused'
+  const turned =
+    previousStatus === task.status
+      ? undefined
+      : match(task.status)
+          .with('pending', 'running', 'paused', () => (wasActive ? undefined : turn('started')))
+          .with('completed', () => turn('completed'))
+          .with('error', 'interrupted', 'lost', () => turn('failed'))
+          .with('cancelled', () => turn('canceled'))
+          .exhaustive()
+  const readAgain =
+    previous?.readable === false ? [notice('unreadable', 'info', 'Read this subtask again', undefined, true)] : []
+  const tracked = previous?.readable === true
+  const previousLiveness = previous?.readable ? previous.liveness : undefined
+  const noticeShown =
+    (tracked && (previousLiveness === 'orphaned' || previousLiveness === 'unknown')) || readAgain.length > 0
+  const livenessNotice = match(liveness)
+    .with('orphaned', (value) =>
+      tracked && previousLiveness === value
+        ? []
+        : [notice('liveness', 'warning', 'Disconnected', 'The process running this subtask is gone')],
+    )
+    .with('unknown', (value) =>
+      tracked && previousLiveness === value
+        ? []
+        : [notice('liveness', 'info', 'Not confirmed', 'Could not confirm that this subtask still runs')],
+    )
+    .with('alive', undefined, () => (noticeShown ? [notice('liveness', 'info', 'Running', undefined, true)] : []))
     .exhaustive()
-  return state ? [...opened, state] : opened
+  return [...opened, ...(turned ? [turned] : []), ...readAgain, ...livenessNotice]
 }
 
+const shardStartGraceMs = 30_000
 const taskStatuses: readonly OmoTaskStatus[] = [
   'pending',
   'running',

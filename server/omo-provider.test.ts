@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { spawn } from 'node:child_process'
+import { createConnection } from 'node:net'
 import * as fsPromises from 'node:fs/promises'
 import { readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -11,7 +12,7 @@ import { connectOmoProvider } from './omo-provider'
 describe('connectOmoProvider', () => {
   test("answers the catalog from a throwaway OmO without a session file, with OmO's current model as the default", async () => {
     const omo = fakeOmo()
-    const connection = connectOmoProvider(omo.spawn, fsPromises, connectRequest)
+    const connection = connectOmoProvider(omo.spawn, createConnection, fsPromises, connectRequest)
     const events = collect(connection)
     await connection.send({ type: 'catalog', requestId: 'c1', cwd: tmpdir() })
     const [args] = omo.launches()
@@ -41,7 +42,7 @@ describe('connectOmoProvider', () => {
 
   test('opens a session with the session environment over the launch environment and keeps OmO running on idle cleanup', async () => {
     const omo = fakeOmo()
-    const connection = connectOmoProvider(omo.spawn, fsPromises, connectRequest)
+    const connection = connectOmoProvider(omo.spawn, createConnection, fsPromises, connectRequest)
     const events = collect(connection)
     await connection.send(openInput)
     await connection.send({ type: 'session.can_stop_runtime', requestId: 'r2', sessionId: 's1' })
@@ -61,7 +62,7 @@ describe('connectOmoProvider', () => {
   })
 
   test('fails a request it cannot serve with the reason', async () => {
-    const missing = connectOmoProvider(spawn, fsPromises, {
+    const missing = connectOmoProvider(spawn, createConnection, fsPromises, {
       ...connectRequest,
       launch: { command: '/nonexistent/omo', args: [], env: {} },
     })
@@ -100,10 +101,11 @@ const openInput: ProviderInput = {
 const fakeOmoScript = `
 const write = (record) => process.stdout.write(JSON.stringify(record) + '\\n')
 const answers = {
+  get_protocol_info: { agentDir: '/nonexistent-agent', protocolVersion: 1 },
   get_available_models: {
     models: [{ provider: 'anthropic', id: 'claude-sonnet-9', name: 'Claude Sonnet 9', supportedThinkingLevels: ['off'] }],
   },
-  get_state: { model: { provider: 'anthropic', id: 'claude-sonnet-9' }, thinkingLevel: 'off' },
+  get_state: { sessionId: 'omo-catalog', model: { provider: 'anthropic', id: 'claude-sonnet-9' }, thinkingLevel: 'off' },
 }
 let buffered = ''
 process.stdin.setEncoding('utf8')

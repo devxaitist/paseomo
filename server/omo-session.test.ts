@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test'
 import { spawn } from 'node:child_process'
+import { createConnection } from 'node:net'
 import * as fsPromises from 'node:fs/promises'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -70,7 +71,9 @@ describe('openOmoSession', () => {
   test('fails to open and stops OmO when OmO cannot report its state', async () => {
     const omo = fakeOmo({ FAKE_STATE_FAILS: '1' })
     const events: ProviderEvent[] = []
-    const opened = await openOmoSession(omo.spawn, fsPromises, launch, open({}), (event) => events.push(event))
+    const opened = await openOmoSession(omo.spawn, createConnection, fsPromises, launch, open({}), (event) =>
+      events.push(event),
+    )
     expect(opened).toEqual({
       ok: false,
       error: { kind: 'request_failed', command: 'get_state', error: { kind: 'failed', reason: 'state unavailable' } },
@@ -83,6 +86,7 @@ describe('openOmoSession', () => {
     const omo = fakeOmo()
     const opened = await openOmoSession(
       omo.spawn,
+      createConnection,
       fsPromises,
       launch,
       open({ persistence: { version: 9, data: {} } }),
@@ -180,6 +184,22 @@ describe('OmoSession', () => {
     expect(opened.events.at(-1)).toMatchObject({ type: 'session.config', config: { model: 'openai/gpt-9' } })
   })
 
+  test('follows the subtasks OmO reports for this session and ignores those of another session', async () => {
+    const omo = fakeOmo()
+    const opened = await omo.open({})
+    opened.session.prompt(prompt('m1', 'delegate'))
+    await until(() =>
+      opened.events.some((event) => event.type === 'session.opened' && event.sessionId === 'task:s1:st_1'),
+    )
+    await Bun.sleep(30)
+    await opened.session.close()
+    expect(
+      opened.events.flatMap((event) =>
+        event.type === 'session.opened' && event.sessionId !== 's1' ? [[event.sessionId, event.parentSessionId]] : [],
+      ),
+    ).toEqual([['task:s1:st_1', 's1']])
+  })
+
   test('reports OmO exiting on its own as a runtime failure, but not a close it was asked for', async () => {
     const crashed = await fakeOmo().open({})
     crashed.session.prompt(prompt('m1', 'crash'))
@@ -246,15 +266,31 @@ const handlers = {
     respond(command, true)
   },
   get_available_models: (command) => respond(command, true, { models }),
+  get_protocol_info: (command) => respond(command, true, { agentDir: '/nonexistent-agent', protocolVersion: 1 }),
   get_state: (command) =>
     process.env.FAKE_STATE_FAILS
       ? respond(command, false, null, 'state unavailable')
       : respond(command, true, {
+          sessionId: 'omo-session-1',
           sessionFile: args.includes('--session') ? args[args.indexOf('--session') + 1] : '/agent/sessions/new.jsonl',
           model,
           thinkingLevel,
         }),
   prompt: (command) => {
+    if (command.message === 'delegate') {
+      const task = (taskId) => ({
+        task_id: taskId,
+        status: 'running',
+        execution_mode: 'in-process',
+        task_summary: 'Count lines',
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+      respond(command, true)
+      write({ type: 'extension_event', name: 'omo.task.updated', data: { parent_session_id: 'omo-session-1', tasks: [task('st_1')] } })
+      write({ type: 'extension_event', name: 'omo.task.updated', data: { parent_session_id: 'other-session', tasks: [task('st_9')] } })
+      return
+    }
     if (command.message === 'crash') {
       process.stderr.write('boom\\n')
       process.exit(3)
@@ -315,7 +351,9 @@ function fakeOmo(extraEnv: Record<string, string> = {}) {
         .map((line) => JSON.parse(line)),
     open: async (overrides: Partial<Extract<ProviderInput, { type: 'session.open' }>>) => {
       const events: ProviderEvent[] = []
-      const opened = await openOmoSession(fakeSpawn, fsPromises, launch, open(overrides), (event) => events.push(event))
+      const opened = await openOmoSession(fakeSpawn, createConnection, fsPromises, launch, open(overrides), (event) =>
+        events.push(event),
+      )
       if (!opened.ok) throw new Error(opened.error.kind)
       const session: OmoSession = opened.value
       return {

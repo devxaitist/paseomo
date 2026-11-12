@@ -8,10 +8,10 @@ import type {
   ProviderPrompt,
   ProviderTimelineItem,
 } from '@getpaseo/plugin/server/provider'
-import type { JsonValue } from '@getpaseo/protocol/agent-types'
 import { match } from 'ts-pattern'
 import type { ParseError, Result } from '../shared/result'
 import {
+  type ConnectSocket,
   type LaunchError,
   launchOmo,
   type OmoChannel,
@@ -19,14 +19,19 @@ import {
   type OmoCommand,
   type OmoLaunch,
   type OmoMcpServer,
+  type OmoReadError,
   type OmoRequestError,
+  readOmoAnswer,
   replyToOmoUi,
   type SpawnProcess,
 } from './omo-channel'
 import { parseOmoModels, parseProviderModelId, toProviderModels } from './omo-models'
+import { omoProjectDir } from './omo-paths'
+import { parseOmoProtocolInfo } from './omo-protocol-info'
 import { parseOmoSessionFile, toTimelineItems } from './omo-session-file'
 import { parseOmoSessionRef } from './omo-session-ref'
 import { type OmoState, parseOmoState } from './omo-state'
+import { type SubagentFs, watchOmoSubagents } from './omo-subagents'
 import { applyToPendingUi, type PendingUiState } from './pending-ui'
 import type { SessionInput } from './session-input'
 import { applyToTimeline, type TimelineState } from './timeline'
@@ -39,9 +44,6 @@ export type OmoSession = {
   configure(changes: ProviderConfigChanges): Promise<Result<void, ConfigureError>>
   close(): Promise<void>
 }
-export type OmoReadError =
-  | { kind: 'request_failed'; command: string; error: OmoRequestError }
-  | { kind: 'response_unreadable'; command: string; reason: string }
 export type OpenSessionError = LaunchError | { kind: 'persistence_unreadable'; reason: string } | OmoReadError
 export type ConfigureError =
   | { kind: 'unsupported'; field: 'mode' | 'settings' | 'model' | 'thinkingOption' }
@@ -54,12 +56,14 @@ export const omoCapabilities = [
   'session.can_stop_runtime',
   'session.configure',
   'session.persistence',
+  'session.subsession',
   'permission',
 ] as const
 
 export async function openOmoSession(
   spawn: SpawnProcess,
-  fs: Pick<typeof fsPromises, 'readFile'>,
+  connect: ConnectSocket,
+  fs: SubagentFs & Pick<typeof fsPromises, 'realpath'>,
   launch: OmoLaunch,
   open: Extract<ProviderInput, { type: 'session.open' }>,
   emit: (event: ProviderEvent) => void,
@@ -97,6 +101,7 @@ export async function openOmoSession(
       .exhaustive()
   }
 
+  const since = new Date().toISOString()
   const launched = await launchOmo(spawn, launch, sessionRef, mcpServers)
   if (!launched.ok) return { ok: false, error: launched.error }
   const channel = launched.value
@@ -131,7 +136,12 @@ export async function openOmoSession(
     await channel.close()
     return { ok: false, error: opened.error }
   }
-  const { sessionFile } = opened.value.state
+  const info = await readOmoAnswer(channel, { type: 'get_protocol_info' }, parseOmoProtocolInfo, requestDeadlineMs)
+  if (!info.ok) {
+    await channel.close()
+    return { ok: false, error: info.error }
+  }
+  const { sessionFile, sessionId: omoSessionId } = opened.value.state
   emit({
     type: 'session.opened',
     requestId,
@@ -148,6 +158,33 @@ export async function openOmoSession(
   for (const item of history) emit({ type: 'timeline.item', sessionId, item })
   emit({ type: 'session.config', sessionId, config: opened.value.config })
   emit({ type: 'session.ready', requestId, sessionId })
+
+  const { agentDir } = info.value
+  const projectDir = await fs.realpath(config.cwd).then(
+    (cwd) => omoProjectDir(agentDir, cwd),
+    (error) => {
+      emit({
+        type: 'session.notice',
+        sessionId,
+        notice: {
+          id: 'subtasks-unavailable',
+          severity: 'warning',
+          title: 'Cannot follow subtasks',
+          description: String(error),
+        },
+      })
+      return undefined
+    },
+  )
+  const subagents =
+    projectDir === undefined
+      ? undefined
+      : await watchOmoSubagents(
+          connect,
+          fs,
+          { sessionId, cwd: config.cwd, omoSessionId, agentDir, projectDir, since },
+          emit,
+        )
 
   let turn: TurnState = { kind: 'idle', sessionId, nextTurnSeq: 1 }
   let timeline: TimelineState = { sessionId, nextMessageSeq: 1, runningTools: new Map() }
@@ -170,6 +207,7 @@ export async function openOmoSession(
       match(input)
         .with({ kind: 'event' }, ({ event }) => {
           apply({ kind: 'omo_event', event })
+          if (event.type === 'task_update' && event.parentSessionId === omoSessionId) subagents?.update(event.tasks)
           if (event.type !== 'ui_request' || event.request.timeoutMs === undefined) return
           const requestId = event.request.id
           const timer = setTimeout(() => {
@@ -184,7 +222,9 @@ export async function openOmoSession(
           timers.forEach(clearTimeout)
           timers.clear()
           apply({ kind: 'channel_closed', close })
-          if (!closing) emit({ type: 'session.runtime_failed', sessionId, error: { message: describeClose(close) } })
+          if (closing) return
+          subagents?.parentClosed()
+          emit({ type: 'session.runtime_failed', sessionId, error: { message: describeClose(close) } })
         })
         .exhaustive()
     }
@@ -260,6 +300,7 @@ export async function openOmoSession(
       },
       close: async () => {
         closing = true
+        subagents?.close()
         await channel.close()
       },
     },
@@ -271,9 +312,9 @@ const requestDeadlineMs = 60_000
 async function readConfig(
   channel: OmoChannel,
 ): Promise<Result<{ state: OmoState; config: ProviderConfigState }, OmoReadError>> {
-  const models = await readOmo(channel, { type: 'get_available_models' }, parseOmoModels)
+  const models = await readOmoAnswer(channel, { type: 'get_available_models' }, parseOmoModels, requestDeadlineMs)
   if (!models.ok) return models
-  const state = await readOmo(channel, { type: 'get_state' }, parseOmoState)
+  const state = await readOmoAnswer(channel, { type: 'get_state' }, parseOmoState, requestDeadlineMs)
   if (!state.ok) return state
   const providerModels = toProviderModels(models.value)
   const current = state.value.model
@@ -292,20 +333,6 @@ async function readConfig(
       },
     },
   }
-}
-
-async function readOmo<T>(
-  channel: OmoChannel,
-  command: OmoCommand,
-  parse: (data: JsonValue) => Result<T, ParseError>,
-): Promise<Result<T, OmoReadError>> {
-  const answer = await channel.request(command, requestDeadlineMs)
-  if (!answer.ok) return { ok: false, error: { kind: 'request_failed', command: command.type, error: answer.error } }
-  const parsed = parse(answer.value)
-  if (!parsed.ok) {
-    return { ok: false, error: { kind: 'response_unreadable', command: command.type, reason: parsed.error.reason } }
-  }
-  return parsed
 }
 
 function describeRequestError(error: OmoRequestError): string {

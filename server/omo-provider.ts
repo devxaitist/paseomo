@@ -10,7 +10,7 @@ import {
 } from '@getpaseo/plugin/server/provider'
 import { match } from 'ts-pattern'
 import type { Result } from '../shared/result'
-import { launchOmo, type OmoLaunch, type OmoRequestError, type SpawnProcess } from './omo-channel'
+import { type ConnectSocket, launchOmo, type OmoLaunch, type OmoRequestError, type SpawnProcess } from './omo-channel'
 import { writeOmoExtension } from './omo-extension-file'
 import { omoExtensionSource } from './omo-extension-source'
 import { parseOmoModels, toProviderModels } from './omo-models'
@@ -23,10 +23,14 @@ import {
 } from './omo-session'
 import { parseOmoState } from './omo-state'
 
-export type OmoFs = Pick<typeof fsPromises, 'mkdir' | 'writeFile' | 'rename' | 'readFile'>
+export type OmoFs = Pick<
+  typeof fsPromises,
+  'mkdir' | 'writeFile' | 'rename' | 'readFile' | 'realpath' | 'readdir' | 'stat' | 'lstat' | 'open'
+>
 
 export function connectOmoProvider(
   spawn: SpawnProcess,
+  connect: ConnectSocket,
   fs: OmoFs,
   request: ProviderConnectRequest,
 ): ProviderConnection {
@@ -59,7 +63,7 @@ export function connectOmoProvider(
       .with({ type: 'session.open' }, async (open) => {
         const launch = await prepareLaunch(open.config.cwd, open.config.env, open.config.persist)
         if (!launch.ok) return fail(open.requestId, launch.error)
-        const opened = await openOmoSession(spawn, fs, launch.value, open, emit)
+        const opened = await openOmoSession(spawn, connect, fs, launch.value, open, emit)
         if (!opened.ok) return fail(open.requestId, describeError(opened.error))
         sessions.set(open.sessionId, opened.value)
       })
