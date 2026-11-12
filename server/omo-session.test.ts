@@ -41,6 +41,18 @@ describe('openOmoSession', () => {
     })
   })
 
+  test('shows a tool call of the earlier conversation that never got a result as failed', async () => {
+    const opened = await fakeOmo().open({ persistence: { version: 1, data: { sessionPath: unfinishedHistoryPath } } })
+    await opened.session.close()
+    expect(
+      opened.events.flatMap((event) =>
+        event.type === 'timeline.item' && event.item.type === 'tool_call'
+          ? [[event.item.status, event.item.error]]
+          : [],
+      ),
+    ).toEqual([['failed', 'OmO closed before the tool finished']])
+  })
+
   test('opens with warnings when OmO refuses the model, the history is missing or a tool server needs SSE', async () => {
     const omo = fakeOmo()
     const opened = await omo.open({
@@ -268,6 +280,32 @@ writeFileSync(
       cwd: '/work',
     },
     { type: 'message', id: 'e1', parentId: null, message: { role: 'user', content: 'earlier question', timestamp: 0 } },
+  ]
+    .map((line) => JSON.stringify(line))
+    .join('\n'),
+)
+
+const unfinishedHistoryPath = join(scratch, 'unfinished.jsonl')
+writeFileSync(
+  unfinishedHistoryPath,
+  [
+    {
+      type: 'session',
+      version: 3,
+      id: '0a000000-0000-4000-8000-000000000002',
+      timestamp: '2026-11-11T00:00:00.000Z',
+      cwd: '/work',
+    },
+    { type: 'message', id: 'e1', parentId: null, message: { role: 'user', content: 'list files', timestamp: 0 } },
+    {
+      type: 'message',
+      id: 'e2',
+      parentId: 'e1',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'call_1', name: 'bash', arguments: { command: 'ls' } }],
+      },
+    },
   ]
     .map((line) => JSON.stringify(line))
     .join('\n'),

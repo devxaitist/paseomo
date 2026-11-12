@@ -28,7 +28,7 @@ import {
 import { parseOmoModels, parseProviderModelId, toProviderModels } from './omo-models'
 import { omoProjectDir } from './omo-paths'
 import { parseOmoProtocolInfo } from './omo-protocol-info'
-import { parseOmoSessionFile, toTimelineItems } from './omo-session-file'
+import { failRunningToolCalls, parseOmoSessionFile, toTimelineItems } from './omo-session-file'
 import { parseOmoSessionRef } from './omo-session-ref'
 import { type OmoState, parseOmoState } from './omo-state'
 import { type SubagentFs, watchOmoSubagents } from './omo-subagents'
@@ -84,7 +84,8 @@ export async function openOmoSession(
       (error): Result<string, ParseError> => ({ ok: false, error: { reason: String(error) } }),
     )
     const entries = text.ok ? parseOmoSessionFile(text.value) : text
-    if (entries.ok) history = toTimelineItems(entries.value)
+    if (entries.ok)
+      history = failRunningToolCalls(toTimelineItems(entries.value), 'OmO closed before the tool finished')
     else warnings.push(`Could not show the earlier conversation: ${entries.error.reason}`)
   }
 
