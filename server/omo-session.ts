@@ -191,7 +191,12 @@ export async function openOmoSession(
         )
 
   let turn: TurnState = { kind: 'idle', sessionId, nextTurnSeq: 1 }
-  let timeline: TimelineState = { sessionId, nextMessageSeq: 1, runningTools: new Map() }
+  let timeline: TimelineState = {
+    sessionId,
+    extensionPath: launch.extensionPath,
+    nextMessageSeq: 1,
+    runningTools: new Map(),
+  }
   let pendingUi: PendingUiState = { sessionId, requests: new Map() }
   let closing = false
   const timers = new Set<ReturnType<typeof setTimeout>>()

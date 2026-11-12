@@ -5,6 +5,7 @@ import type { SessionInput } from './session-input'
 
 export type TimelineState = {
   sessionId: string
+  extensionPath: string
   nextMessageSeq: number
   message?: { key: string; texts: ReadonlyMap<number, string> }
   runningTools: ReadonlyMap<string, { name: string; detail: ProviderToolCallDetail }>
@@ -146,6 +147,20 @@ export function applyToTimeline(
               severity: 'warning',
               title: 'Could not attach Paseo tools',
               description: reason,
+            },
+          }
+          return { state, events: [notice] }
+        })
+        .with({ type: 'extension_error' }, ({ extensionPath, message }) => {
+          if (extensionPath !== state.extensionPath) return unchanged
+          const notice: ProviderEvent = {
+            type: 'session.notice',
+            sessionId,
+            notice: {
+              id: 'paseo-extension-error',
+              severity: 'warning',
+              title: 'Paseo tools failed inside OmO',
+              description: message,
             },
           }
           return { state, events: [notice] }
