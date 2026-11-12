@@ -78,6 +78,29 @@ describe('createOmoBoard runs', () => {
       reason: expect.stringContaining('Cannot open'),
     })
   })
+
+  test('shares one lookup between requests that arrive together and reuses its recent failure only for the same launch', async () => {
+    const setup = folders()
+    const failing = boardFor(setup, async () => {
+      await Bun.sleep(50)
+      throw Object.assign(new Error('Command failed'), {
+        code: 1,
+        stdout: JSON.stringify({ version: 1, ok: false, code: 'selection_failed', message: 'agent folder is a file' }),
+      })
+    })
+    failing.setLaunch(launch)
+    const together = await Promise.all([failing.board.runs(setup.workspace), failing.board.runs(setup.workspace)])
+    const right = await failing.board.runs(setup.workspace)
+    const askedOnce = failing.calls().length
+    failing.setLaunch({ ...launch, env: { OMO_CODING_AGENT_DIR: setup.agentDir } })
+    await failing.board.runs(setup.workspace)
+    const refused = {
+      kind: 'unavailable',
+      reason: 'OmO could not choose its agent folder: agent folder is a file',
+    } as const
+    expect([...together, right]).toEqual([refused, refused, refused])
+    expect([askedOnce, failing.calls().length]).toEqual([1, 2])
+  })
 })
 
 describe('createOmoBoard run', () => {
