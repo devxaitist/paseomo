@@ -12,7 +12,7 @@ import { connectOmoProvider } from './omo-provider'
 describe('connectOmoProvider', () => {
   test("answers the catalog from a throwaway OmO without a session file, with OmO's current model as the default", async () => {
     const omo = fakeOmo()
-    const connection = connectOmoProvider(omo.spawn, createConnection, fsPromises, connectRequest)
+    const connection = connectOmoProvider(omo.spawn, createConnection, fsPromises, new Map(), connectRequest)
     const events = collect(connection)
     await connection.send({ type: 'catalog', requestId: 'c1', cwd: tmpdir() })
     const [args] = omo.launches()
@@ -42,7 +42,7 @@ describe('connectOmoProvider', () => {
 
   test('opens a session with the session environment over the launch environment and keeps OmO running on idle cleanup', async () => {
     const omo = fakeOmo()
-    const connection = connectOmoProvider(omo.spawn, createConnection, fsPromises, connectRequest)
+    const connection = connectOmoProvider(omo.spawn, createConnection, fsPromises, new Map(), connectRequest)
     const events = collect(connection)
     await connection.send(openInput)
     await connection.send({ type: 'session.can_stop_runtime', requestId: 'r2', sessionId: 's1' })
@@ -67,7 +67,7 @@ describe('connectOmoProvider', () => {
       launches.push(args)
       return spawn(command, args, options)
     }
-    const missing = connectOmoProvider(recordingSpawn, createConnection, fsPromises, {
+    const missing = connectOmoProvider(recordingSpawn, createConnection, fsPromises, new Map(), {
       ...connectRequest,
       launch: { command: '/nonexistent/omo', args: [], env: {} },
     })

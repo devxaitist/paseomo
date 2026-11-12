@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import type { ProviderEvent } from '@getpaseo/plugin/server/provider'
 import { shardSocketPath } from './omo-paths'
 import { listOmoHostSessions, watchOmoSubagents } from './omo-subagents'
+import type { ParentState } from './omo-task'
 
 describe('listOmoHostSessions', () => {
   test('lists the workers of a host and tells a missing host apart from one it cannot read', async () => {
@@ -64,7 +65,8 @@ describe('watchOmoSubagents', () => {
     const watched = await watch(projectFolder())
     watched.subagents.update([item('st_1', { status: 'running' })])
     await until(() => watched.events.some((event) => event.type === 'session.turn'))
-    watched.subagents.parentClosed()
+    watched.parents.set('parent-1', { kind: 'closed' })
+    await until(() => watched.events.some((event) => event.type === 'session.notice'), 5000)
     watched.subagents.close()
     expect(watched.events.at(-1)).toMatchObject({
       type: 'session.notice',
@@ -177,16 +179,12 @@ function worker(taskId: string) {
 
 async function watch(projectDir: string, agentDir = agentFolder()) {
   const events: ProviderEvent[] = []
-  const parent = {
-    sessionId: 'paseo-parent',
-    cwd: '/work',
-    omoSessionId: 'parent-1',
-    agentDir,
-    projectDir,
-    since: '2026-11-11T01:00:00.000Z',
-  }
-  const subagents = await watchOmoSubagents(connectAfterListeners, fsPromises, parent, (event) => events.push(event))
-  return { subagents, events }
+  const parents = new Map<string, ParentState>([['parent-1', { kind: 'live', since: '2026-11-11T01:00:00.000Z' }]])
+  const parent = { sessionId: 'paseo-parent', cwd: '/work', omoSessionId: 'parent-1', agentDir, projectDir }
+  const subagents = await watchOmoSubagents(connectAfterListeners, fsPromises, parents, parent, (event) =>
+    events.push(event),
+  )
+  return { subagents, events, parents }
 }
 
 async function fakeHost(agentDir: string, parentSessionId: string, listing: object) {

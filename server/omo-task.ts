@@ -36,7 +36,8 @@ export type HostSessions =
   | { kind: 'listed'; workers: WorkerSession[] }
   | { kind: 'unreachable' }
   | { kind: 'unknown'; reason: string }
-export type ParentLiveness = ReadonlyMap<string, { kind: 'live'; since: string } | { kind: 'closed' }>
+export type ParentState = ({ kind: 'live'; since: string } | { kind: 'closed' }) & { agentId?: string }
+export type ParentLiveness = ReadonlyMap<string, ParentState>
 export type TaskView =
   | { readable: true; task: OmoTask; liveness?: TaskLiveness }
   | { readable: false; taskId?: string; reason: string }
