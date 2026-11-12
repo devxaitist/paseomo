@@ -62,7 +62,12 @@ describe('connectOmoProvider', () => {
   })
 
   test('fails a request it cannot serve with the reason', async () => {
-    const missing = connectOmoProvider(spawn, createConnection, fsPromises, {
+    const launches: string[][] = []
+    const recordingSpawn: SpawnProcess = (command, args, options) => {
+      launches.push(args)
+      return spawn(command, args, options)
+    }
+    const missing = connectOmoProvider(recordingSpawn, createConnection, fsPromises, {
       ...connectRequest,
       launch: { command: '/nonexistent/omo', args: [], env: {} },
     })
@@ -70,6 +75,8 @@ describe('connectOmoProvider', () => {
     await missing.send(openInput)
     await missing.send({ type: 'sessions', requestId: 'r2' })
     await missing.send({ type: 'session.interrupt', requestId: 'r3', sessionId: 's1' })
+    const [args] = launches
+    rmSync(args?.[args.indexOf('--extension') + 1] ?? '')
     expect(events).toEqual([
       { type: 'request.failed', requestId: 'open-1', error: { message: 'OmO was not found: /nonexistent/omo' } },
       { type: 'request.failed', requestId: 'r2', error: { message: 'paseomo does not support sessions' } },
