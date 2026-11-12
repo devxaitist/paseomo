@@ -227,6 +227,7 @@ export async function openOmoSession(
           timers.clear()
           apply({ kind: 'channel_closed', close })
           parents.set(omoSessionId, { kind: 'closed', ...(agentId ? { agentId } : {}) })
+          subagents?.close()
           if (closing) return
           emit({ type: 'session.runtime_failed', sessionId, error: { message: describeClose(close) } })
         })
