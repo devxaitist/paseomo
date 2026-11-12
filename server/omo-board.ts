@@ -26,6 +26,10 @@ export function createOmoBoard(
   launch: () => ProviderLaunch | undefined,
 ): OmoBoard {
   const agentDirs = new Map<string, { launch: ProviderLaunch; agentDir: string }>()
+  const agentDirLookups = new Map<
+    string,
+    { launch: ProviderLaunch; startedAt: number; agentDir: Promise<Result<string, string>> }
+  >()
   const runFiles = new Map<string, { version: string; run: Result<DagRun, ParseError>; sortKey: string }>()
   const hostChecks = new Map<string, { checkedAt: number; hosts: HostSessions }>()
 
@@ -41,32 +45,45 @@ export function createOmoBoard(
     if (known?.launch === current) {
       return { ok: true, value: { agentDir: known.agentDir, projectDir: omoProjectDir(known.agentDir, cwd.value) } }
     }
-    const answer = await exec(current.command, [...current.args, 'config', 'agent-dir', '--json'], {
-      cwd: cwd.value,
-      env: current.env,
-      timeout: agentDirTimeoutMs,
-    }).then(
-      ({ stdout }): Result<{ stdout: string; exitCode: number }, string> => ({
-        ok: true,
-        value: { stdout, exitCode: 0 },
-      }),
-      (error: {
-        code?: unknown
-        stdout?: unknown
-        killed?: boolean
-      }): Result<{ stdout: string; exitCode: number }, string> =>
-        typeof error.code === 'number'
-          ? { ok: true, value: { stdout: String(error.stdout ?? ''), exitCode: error.code } }
-          : {
-              ok: false,
-              error: error.killed
-                ? `OmO config agent-dir did not answer within ${agentDirTimeoutMs / 1000} seconds`
-                : `Could not run ${current.command}: ${describe(error)}`,
-            },
-    )
-    if (!answer.ok) return answer
-    const agentDir = parseOmoAgentDir(answer.value)
-    if (!agentDir.ok) return { ok: false, error: agentDir.error.reason }
+    let lookup = agentDirLookups.get(cwd.value)
+    if (lookup?.launch !== current || Date.now() - lookup.startedAt >= agentDirRetryMs) {
+      lookup = {
+        launch: current,
+        startedAt: Date.now(),
+        agentDir: exec(current.command, [...current.args, 'config', 'agent-dir', '--json'], {
+          cwd: cwd.value,
+          env: current.env,
+          timeout: agentDirTimeoutMs,
+        })
+          .then(
+            ({ stdout }): Result<{ stdout: string; exitCode: number }, string> => ({
+              ok: true,
+              value: { stdout, exitCode: 0 },
+            }),
+            (error: {
+              code?: unknown
+              stdout?: unknown
+              killed?: boolean
+            }): Result<{ stdout: string; exitCode: number }, string> =>
+              typeof error.code === 'number'
+                ? { ok: true, value: { stdout: String(error.stdout ?? ''), exitCode: error.code } }
+                : {
+                    ok: false,
+                    error: error.killed
+                      ? `OmO config agent-dir did not answer within ${agentDirTimeoutMs / 1000} seconds`
+                      : `Could not run ${current.command}: ${describe(error)}`,
+                  },
+          )
+          .then((answer): Result<string, string> => {
+            if (!answer.ok) return answer
+            const parsed = parseOmoAgentDir(answer.value)
+            return parsed.ok ? parsed : { ok: false, error: parsed.error.reason }
+          }),
+      }
+      agentDirLookups.set(cwd.value, lookup)
+    }
+    const agentDir = await lookup.agentDir
+    if (!agentDir.ok) return agentDir
     agentDirs.set(cwd.value, { launch: current, agentDir: agentDir.value })
     return { ok: true, value: { agentDir: agentDir.value, projectDir: omoProjectDir(agentDir.value, cwd.value) } }
   }
@@ -196,6 +213,7 @@ export function createOmoBoard(
 }
 
 const agentDirTimeoutMs = 10_000
+const agentDirRetryMs = 30_000
 const hostCheckMs = 30_000
 const outputLimit = 4000
 
