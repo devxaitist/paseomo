@@ -236,6 +236,7 @@ export async function watchOmoSubagents(
     },
     close: () => {
       closed = true
+      judge()
       schedule()
     },
   }
