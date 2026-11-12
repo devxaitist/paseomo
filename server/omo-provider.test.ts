@@ -2,11 +2,13 @@ import { describe, expect, test } from 'bun:test'
 import { spawn } from 'node:child_process'
 import { createConnection } from 'node:net'
 import * as fsPromises from 'node:fs/promises'
-import { readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { ProviderConnectRequest, ProviderEvent, ProviderInput } from '@getpaseo/plugin/server/provider'
 import type { SpawnProcess } from './omo-channel'
 import { omoExtensionSource } from './omo-extension-source'
+import { omoProjectDir } from './omo-paths'
 import { connectOmoProvider } from './omo-provider'
 
 describe('connectOmoProvider', () => {
@@ -61,6 +63,51 @@ describe('connectOmoProvider', () => {
     expect(omo.exitCodes()).toEqual([0])
   })
 
+  test('serves a prompt sent as soon as the session is ready while the task records are still being read', async () => {
+    const agentDir = mkdtempSync(join(tmpdir(), 'paseomo-agent-'))
+    const taskDir = join(omoProjectDir(agentDir, realpathSync(tmpdir())), 'senpi-task', 'tasks')
+    mkdirSync(taskDir, { recursive: true })
+    for (let index = 0; index < 500; index++) {
+      writeFileSync(
+        join(taskDir, `st_${index}.json`),
+        JSON.stringify({
+          task_id: `st_${index}`,
+          parent_session_id: 'another-parent',
+          created_at: '2026-11-12T00:00:00.000Z',
+          updated_at: '2026-11-12T00:00:00.000Z',
+          status: 'completed',
+          execution_mode: 'in-process',
+        }),
+      )
+    }
+    const omo = fakeOmo()
+    const connection = connectOmoProvider(omo.spawn, createConnection, fsPromises, new Map(), connectRequest)
+    const events = collect(connection)
+    const answered = new Promise<void>((resolve) =>
+      connection.onEvent((event) => {
+        if (event.type === 'session.ready') setTimeout(() => void connection.send(promptInput), 0)
+        if (event.type === 'session.prompt_result') resolve()
+      }),
+    )
+    await connection.send({
+      ...openInput,
+      config: { ...openInput.config, env: { ...openInput.config.env, FAKE_AGENT_DIR: agentDir } },
+    })
+    await Promise.race([answered, Bun.sleep(2000)])
+    await connection.send({ type: 'session.close', requestId: 'r3', sessionId: 's1' })
+    const [args] = omo.launches()
+    rmSync(args?.[args.indexOf('--extension') + 1] ?? '')
+    rmSync(agentDir, { recursive: true, force: true })
+    expect(events.filter((event) => event.type === 'session.prompt_result')).toEqual([
+      {
+        type: 'session.prompt_result',
+        sessionId: 's1',
+        clientMessageId: 'm1',
+        result: { type: 'turn', turnId: expect.any(String) },
+      },
+    ])
+  })
+
   test('fails a request it cannot serve with the reason', async () => {
     const launches: string[][] = []
     const recordingSpawn: SpawnProcess = (command, args, options) => {
@@ -91,7 +138,7 @@ const connectRequest: ProviderConnectRequest = {
   capabilities: ['prompt.message', 'permission'],
 }
 
-const openInput: ProviderInput = {
+const openInput: Extract<ProviderInput, { type: 'session.open' }> = {
   type: 'session.open',
   requestId: 'open-1',
   sessionId: 's1',
@@ -105,10 +152,20 @@ const openInput: ProviderInput = {
   history: 'skip',
 }
 
+const promptInput: ProviderInput = {
+  type: 'session.prompt',
+  sessionId: 's1',
+  prompt: {
+    clientMessageId: 'm1',
+    delivery: 'auto',
+    input: { type: 'message', content: [{ type: 'text', text: 'hi' }] },
+  },
+}
+
 const fakeOmoScript = `
 const write = (record) => process.stdout.write(JSON.stringify(record) + '\\n')
 const answers = {
-  get_protocol_info: { agentDir: '/nonexistent-agent', protocolVersion: 1 },
+  get_protocol_info: { agentDir: process.env.FAKE_AGENT_DIR ?? '/nonexistent-agent', protocolVersion: 1 },
   get_available_models: {
     models: [{ provider: 'anthropic', id: 'claude-sonnet-9', name: 'Claude Sonnet 9', supportedThinkingLevels: ['off'] }],
   },

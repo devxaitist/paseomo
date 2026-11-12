@@ -161,7 +161,6 @@ export async function openOmoSession(
   )
   for (const item of history) emit({ type: 'timeline.item', sessionId, item })
   emit({ type: 'session.config', sessionId, config: opened.value.config })
-  emit({ type: 'session.ready', requestId, sessionId })
 
   const { agentDir } = info.value
   const projectDir = await fs.realpath(config.cwd).then(
@@ -235,6 +234,7 @@ export async function openOmoSession(
     }
   })()
 
+  emit({ type: 'session.ready', requestId, sessionId })
   return {
     ok: true,
     value: {
