@@ -11,6 +11,7 @@ import {
   findTaskLiveness,
   type HostSessions,
   type OmoTask,
+  type ParentLiveness,
   parseOmoTask,
   parseWorkerSessions,
   subagentSessionId,
@@ -19,7 +20,7 @@ import {
 } from './omo-task'
 
 export type SubagentFs = Pick<typeof fsPromises, 'readdir' | 'readFile' | 'stat' | 'lstat' | 'open'>
-export type OmoSubagents = { update(tasks: JsonValue[]): void; parentClosed(): void; close(): void }
+export type OmoSubagents = { update(tasks: JsonValue[]): void; close(): void }
 
 export async function listOmoHostSessions(
   connect: ConnectSocket,
@@ -67,14 +68,14 @@ export async function listOmoHostSessions(
 export async function watchOmoSubagents(
   connect: ConnectSocket,
   fs: SubagentFs,
-  parent: { sessionId: string; cwd: string; omoSessionId: string; agentDir: string; projectDir: string; since: string },
+  parents: ParentLiveness,
+  parent: { sessionId: string; cwd: string; omoSessionId: string; agentDir: string; projectDir: string },
   emit: (event: ProviderEvent) => void,
 ): Promise<OmoSubagents> {
   const tasks = new Map<string, OmoTask>()
   const views = new Map<string, TaskView>()
   const files = new Map<string, string>()
   const conversationFailures = new Map<string, string>()
-  let parentLiveness: { kind: 'live'; since: string } | { kind: 'closed' } = { kind: 'live', since: parent.since }
   let hosts = new Map<string, HostSessions>()
   let timer: ReturnType<typeof setInterval> | undefined
   let ticks = 0
@@ -87,7 +88,7 @@ export async function watchOmoSubagents(
   }
   const judge = () => {
     const readable = [...tasks.values()]
-    const liveness = findTaskLiveness(readable, new Map([[parent.omoSessionId, parentLiveness]]), hosts, new Date())
+    const liveness = findTaskLiveness(readable, parents, hosts, new Date())
     for (const task of readable) {
       const judged = liveness.get(task.taskId)
       publish(task.taskId, { readable: true, task, ...(judged ? { liveness: judged } : {}) })
@@ -162,10 +163,8 @@ export async function watchOmoSubagents(
     if (busy) return
     busy = true
     ticks += 1
-    if (ticks % hostQueryEveryTicks === 0 && runningShardTasks().length > 0) {
-      await queryHost()
-      judge()
-    }
+    if (ticks % hostQueryEveryTicks === 0 && runningShardTasks().length > 0) await queryHost()
+    judge()
     for (const task of [...tasks.values()].filter(isActive)) await showConversation(task)
     busy = false
   }
@@ -234,10 +233,6 @@ export async function watchOmoSubagents(
         for (const task of changed) await showConversation(task)
         schedule()
       })()
-    },
-    parentClosed: () => {
-      parentLiveness = { kind: 'closed' }
-      judge()
     },
     close: () => {
       closed = true

@@ -32,6 +32,7 @@ import { parseOmoSessionFile, toTimelineItems } from './omo-session-file'
 import { parseOmoSessionRef } from './omo-session-ref'
 import { type OmoState, parseOmoState } from './omo-state'
 import { type SubagentFs, watchOmoSubagents } from './omo-subagents'
+import type { ParentState } from './omo-task'
 import { applyToPendingUi, type PendingUiState } from './pending-ui'
 import type { SessionInput } from './session-input'
 import { applyToTimeline, type TimelineState } from './timeline'
@@ -64,6 +65,7 @@ export async function openOmoSession(
   spawn: SpawnProcess,
   connect: ConnectSocket,
   fs: SubagentFs & Pick<typeof fsPromises, 'realpath'>,
+  parents: Map<string, ParentState>,
   launch: OmoLaunch,
   open: Extract<ProviderInput, { type: 'session.open' }>,
   emit: (event: ProviderEvent) => void,
@@ -142,6 +144,8 @@ export async function openOmoSession(
     return { ok: false, error: info.error }
   }
   const { sessionFile, sessionId: omoSessionId } = opened.value.state
+  const agentId = config.env.PASEO_AGENT_ID
+  parents.set(omoSessionId, { kind: 'live', since, ...(agentId ? { agentId } : {}) })
   emit({
     type: 'session.opened',
     requestId,
@@ -182,7 +186,8 @@ export async function openOmoSession(
       : await watchOmoSubagents(
           connect,
           fs,
-          { sessionId, cwd: config.cwd, omoSessionId, agentDir, projectDir, since },
+          parents,
+          { sessionId, cwd: config.cwd, omoSessionId, agentDir, projectDir },
           emit,
         )
 
@@ -222,8 +227,8 @@ export async function openOmoSession(
           timers.forEach(clearTimeout)
           timers.clear()
           apply({ kind: 'channel_closed', close })
+          parents.set(omoSessionId, { kind: 'closed', ...(agentId ? { agentId } : {}) })
           if (closing) return
-          subagents?.parentClosed()
           emit({ type: 'session.runtime_failed', sessionId, error: { message: describeClose(close) } })
         })
         .exhaustive()

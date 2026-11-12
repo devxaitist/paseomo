@@ -60,6 +60,7 @@ paseomo is a Paseo plugin that adds OmO Native (the `omo` CLI from oh-my-openage
 - Mock only what a function receives as a parameter.
 - Prefer integration tests over unit tests.
 - Name test files `*.test.ts`. Order a test file as imports, tests, then fixtures and helpers at the bottom.
+- React Native components under `client/` have no unit tests, because bun cannot render them. Compute everything a component shows in a tested pure function (for example `toBoardView`) and check the component itself in a running Paseo.
 
 ## Verification
 

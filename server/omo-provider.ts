@@ -21,6 +21,7 @@ import {
   type OpenSessionError,
   openOmoSession,
 } from './omo-session'
+import type { ParentState } from './omo-task'
 import { parseOmoState } from './omo-state'
 
 export type OmoFs = Pick<
@@ -32,6 +33,7 @@ export function connectOmoProvider(
   spawn: SpawnProcess,
   connect: ConnectSocket,
   fs: OmoFs,
+  parents: Map<string, ParentState>,
   request: ProviderConnectRequest,
 ): ProviderConnection {
   const listeners = new Set<(event: ProviderEvent) => void>()
@@ -63,7 +65,7 @@ export function connectOmoProvider(
       .with({ type: 'session.open' }, async (open) => {
         const launch = await prepareLaunch(open.config.cwd, open.config.env, open.config.persist)
         if (!launch.ok) return fail(open.requestId, launch.error)
-        const opened = await openOmoSession(spawn, connect, fs, launch.value, open, emit)
+        const opened = await openOmoSession(spawn, connect, fs, parents, launch.value, open, emit)
         if (!opened.ok) return fail(open.requestId, describeError(opened.error))
         sessions.set(open.sessionId, opened.value)
       })

@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import type { ProviderEvent, ProviderInput, ProviderSessionConfig } from '@getpaseo/plugin/server/provider'
 import type { SpawnProcess } from './omo-channel'
 import { type OmoSession, openOmoSession } from './omo-session'
+import type { ParentState } from './omo-task'
 
 describe('openOmoSession', () => {
   test('resumes a session with the chosen model and thinking level for this session only and shows the earlier conversation', async () => {
@@ -71,7 +72,7 @@ describe('openOmoSession', () => {
   test('fails to open and stops OmO when OmO cannot report its state', async () => {
     const omo = fakeOmo({ FAKE_STATE_FAILS: '1' })
     const events: ProviderEvent[] = []
-    const opened = await openOmoSession(omo.spawn, createConnection, fsPromises, launch, open({}), (event) =>
+    const opened = await openOmoSession(omo.spawn, createConnection, fsPromises, new Map(), launch, open({}), (event) =>
       events.push(event),
     )
     expect(opened).toEqual({
@@ -88,6 +89,7 @@ describe('openOmoSession', () => {
       omo.spawn,
       createConnection,
       fsPromises,
+      new Map(),
       launch,
       open({ persistence: { version: 9, data: {} } }),
       () => {},
@@ -198,6 +200,15 @@ describe('OmoSession', () => {
         event.type === 'session.opened' && event.sessionId !== 's1' ? [[event.sessionId, event.parentSessionId]] : [],
       ),
     ).toEqual([['task:s1:st_1', 's1']])
+  })
+
+  test('records its OmO session as a live parent of its Paseo agent, and as closed once OmO exits', async () => {
+    const opened = await fakeOmo().open({ config: { ...config, env: { PASEO_AGENT_ID: 'agent-7' } } })
+    const live = opened.parents.get('omo-session-1')
+    opened.session.prompt(prompt('m1', 'crash'))
+    await until(() => opened.events.some((event) => event.type === 'session.runtime_failed'))
+    expect(live).toEqual({ kind: 'live', since: expect.any(String), agentId: 'agent-7' })
+    expect(opened.parents.get('omo-session-1')).toEqual({ kind: 'closed', agentId: 'agent-7' })
   })
 
   test('reports OmO exiting on its own as a runtime failure, but not a close it was asked for', async () => {
@@ -351,14 +362,22 @@ function fakeOmo(extraEnv: Record<string, string> = {}) {
         .map((line) => JSON.parse(line)),
     open: async (overrides: Partial<Extract<ProviderInput, { type: 'session.open' }>>) => {
       const events: ProviderEvent[] = []
-      const opened = await openOmoSession(fakeSpawn, createConnection, fsPromises, launch, open(overrides), (event) =>
-        events.push(event),
+      const parents = new Map<string, ParentState>()
+      const opened = await openOmoSession(
+        fakeSpawn,
+        createConnection,
+        fsPromises,
+        parents,
+        launch,
+        open(overrides),
+        (event) => events.push(event),
       )
       if (!opened.ok) throw new Error(opened.error.kind)
       const session: OmoSession = opened.value
       return {
         session,
         events,
+        parents,
         turnEvents: () =>
           events.flatMap((event) => {
             if (event.type === 'session.prompt_result') return [[event.type, event.clientMessageId, event.result.type]]
