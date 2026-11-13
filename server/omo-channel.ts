@@ -78,6 +78,7 @@ export function launchOmo(
     ...launch.env,
     [mcpServersEnvName]: JSON.stringify(mcpServers),
     OMO_RPC_CLIENT_CAPABILITIES: 'question,extension_events',
+    SENPI_PROMPT_SURFACE: 'app',
   }
   const child = spawn(launch.command, args, { cwd: launch.cwd, env, stdio: 'pipe' })
   let stdinWritable = true
