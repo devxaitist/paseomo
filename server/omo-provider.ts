@@ -21,7 +21,7 @@ import {
   type OpenSessionError,
   openOmoSession,
 } from './omo-session'
-import type { ParentState } from './omo-task'
+import { type ParentState, parseSubagentSessionId } from './omo-task'
 import { parseOmoState } from './omo-state'
 
 export type OmoFs = Pick<
@@ -87,9 +87,11 @@ export function connectOmoProvider(
         if (!configured.ok) return fail(requestId, describeError(configured.error))
         emit({ type: 'request.completed', requestId })
       })
-      .with({ type: 'session.can_stop_runtime' }, ({ requestId, sessionId }) =>
-        emit({ type: 'session.can_stop_runtime', requestId, sessionId, canStop: false }),
-      )
+      .with({ type: 'session.can_stop_runtime' }, ({ requestId, sessionId }) => {
+        const session = sessions.get(sessionId)
+        if (!session && !parseSubagentSessionId(sessionId).ok) return fail(requestId, `Unknown session ${sessionId}`)
+        emit({ type: 'session.can_stop_runtime', requestId, sessionId, canStop: session?.canStopRuntime() ?? true })
+      })
       .with({ type: 'session.close' }, async ({ requestId, sessionId }) => {
         await sessions.get(sessionId)?.close()
         sessions.delete(sessionId)

@@ -43,6 +43,7 @@ export type OmoSession = {
   answer(permissionId: string, response: ProviderPermissionResponse): void
   interrupt(): Promise<Result<void, OmoRequestError>>
   configure(changes: ProviderConfigChanges): Promise<Result<void, ConfigureError>>
+  canStopRuntime(): boolean
   close(): Promise<void>
 }
 export type OpenSessionError = LaunchError | { kind: 'persistence_unreadable'; reason: string } | OmoReadError
@@ -200,6 +201,7 @@ export async function openOmoSession(
   }
   let pendingUi: PendingUiState = { sessionId, requests: new Map() }
   let closing = false
+  let exited = false
   const timers = new Set<ReturnType<typeof setTimeout>>()
   const apply = (input: SessionInput) => {
     const turned = applyToTurn(turn, input)
@@ -231,6 +233,7 @@ export async function openOmoSession(
         .with({ kind: 'closed' }, ({ close }) => {
           timers.forEach(clearTimeout)
           timers.clear()
+          exited = true
           apply({ kind: 'channel_closed', close })
           parents.set(omoSessionId, { kind: 'closed', ...(agentId ? { agentId } : {}) })
           subagents?.close()
@@ -310,6 +313,11 @@ export async function openOmoSession(
         if (failure) return { ok: false, error: failure }
         return configured.ok ? { ok: true, value: undefined } : { ok: false, error: configured.error }
       },
+      canStopRuntime: () =>
+        exited ||
+        (turn.kind === 'idle' &&
+          pendingUi.requests.size === 0 &&
+          (subagents === undefined || !subagents.mayHaveLiveTasks())),
       close: async () => {
         closing = true
         subagents?.close()

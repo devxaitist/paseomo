@@ -6,6 +6,7 @@ import {
   type HostSessions,
   type OmoTask,
   parseOmoTask,
+  parseSubagentSessionId,
   parseWorkerSessions,
   subagentSessionId,
   type TaskView,
@@ -136,6 +137,16 @@ describe('subagentSessionId', () => {
   })
 })
 
+describe('parseSubagentSessionId', () => {
+  test('reads back the parent and task of a subagent session id and refuses a parent session id', () => {
+    expect(parseSubagentSessionId(subagentSessionId('paseo-parent', 'st_01a1cb0d'))).toEqual({
+      ok: true,
+      value: { parentSessionId: 'paseo-parent', taskId: 'st_01a1cb0d' },
+    })
+    expect(parseSubagentSessionId('paseo-parent').ok).toBe(false)
+  })
+})
+
 describe('toSubagentEvents', () => {
   const parent = { sessionId: 'paseo-parent', cwd: '/work' }
 
@@ -145,7 +156,7 @@ describe('toSubagentEvents', () => {
         type: 'session.opened',
         sessionId: 'task:paseo-parent:st_1',
         parentSessionId: 'paseo-parent',
-        capabilities: [],
+        capabilities: ['session.can_stop_runtime'],
         restoration: 'parent',
         cwd: '/work',
         title: 'Count lines',
