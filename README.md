@@ -4,13 +4,12 @@ OmO Native provider plugin for [Paseo](https://paseo.sh), with a workflow board.
 
 paseomo runs [OmO](https://github.com/code-yeongyu/oh-my-openagent) (the `omo` CLI) as a Paseo agent provider, so you can work with OmO from the Paseo desktop, web and mobile apps.
 
-> Status: early development. The plugin does not work yet.
+> Status: early development. Tested with Paseo 0.15.4 and OmO 5.1.68 on macOS.
 
-## What it will do
+## What it does
 
-- Answer OmO's questions and tool permission prompts from Paseo's native cards, on desktop or phone.
+- Answer OmO's questions from Paseo's native cards.
 - Show the subtasks OmO delegates as subagents under the parent conversation.
-- Let OmO use Paseo's tools, such as starting other agents, creating worktrees and running terminals.
 - Show OmO workflow runs wave by wave on a board in each workspace, including past runs.
 
 ## Requirements
