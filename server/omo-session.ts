@@ -60,6 +60,7 @@ export const omoCapabilities = [
   'prompt.steer',
   'session.can_stop_runtime',
   'session.configure',
+  'session.list',
   'session.persistence',
   'session.subsession',
   'permission',
@@ -87,10 +88,10 @@ export async function openOmoSession(
       (value): Result<string, ParseError> => ({ ok: true, value }),
       (error): Result<string, ParseError> => ({ ok: false, error: { reason: String(error) } }),
     )
-    const entries = text.ok ? parseOmoSessionFile(text.value) : text
-    if (entries.ok)
-      history = failRunningToolCalls(toTimelineItems(entries.value), 'OmO closed before the tool finished')
-    else warnings.push(`Could not show the earlier conversation: ${entries.error.reason}`)
+    const file = text.ok ? parseOmoSessionFile(text.value) : text
+    if (file.ok)
+      history = failRunningToolCalls(toTimelineItems(file.value.entries), 'OmO closed before the tool finished')
+    else warnings.push(`Could not show the earlier conversation: ${file.error.reason}`)
   }
 
   const mcpServers: Record<string, OmoMcpServer> = {}

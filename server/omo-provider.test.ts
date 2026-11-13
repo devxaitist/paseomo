@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { spawn } from 'node:child_process'
 import { createConnection } from 'node:net'
 import * as fsPromises from 'node:fs/promises'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ProviderConnectRequest, ProviderEvent, ProviderInput } from '@getpaseo/plugin/server/provider'
@@ -115,6 +115,53 @@ describe('connectOmoProvider', () => {
     ])
   })
 
+  test('lists the newest OmO sessions of a folder that have a prompt, under the session path OmO reports', async () => {
+    const agentDir = mkdtempSync(join(tmpdir(), 'paseomo-agent-'))
+    const work = mkdtempSync(join(tmpdir(), 'paseomo-work-'))
+    const other = mkdtempSync(join(tmpdir(), 'paseomo-other-'))
+    const workPath = realpathSync(work)
+    const sessionsDir = join(agentDir, 'sessions', '--work--')
+    mkdirSync(sessionsDir, { recursive: true })
+    const write = (name: string, cwd: string, prompts: string[], minutesAgo: number) => {
+      const path = join(sessionsDir, name)
+      writeFileSync(path, sessionFile(cwd, prompts))
+      const time = new Date(Date.now() - minutesAgo * 60_000)
+      utimesSync(path, time, time)
+      return path
+    }
+    write('older.jsonl', workPath, ['older question'], 30)
+    const newest = write('newest.jsonl', workPath, ['newest question'], 20)
+    write('other.jsonl', realpathSync(other), ['other folder'], 10)
+    write('silent.jsonl', workPath, [], 5)
+    const omo = fakeOmo()
+    const connection = connectOmoProvider(omo.spawn, createConnection, fsPromises, new Map(), {
+      ...connectRequest,
+      capabilities: [...connectRequest.capabilities, 'session.list'],
+      launch: { command: 'omo', args: [], env: { PATH: '/launch/bin', FAKE_AGENT_DIR: agentDir } },
+    })
+    const events = collect(connection)
+    await connection.send({ type: 'sessions', requestId: 'r1', cwd: work, limit: 1 })
+    const [args] = omo.launches()
+    rmSync(args?.[args.indexOf('--extension') + 1] ?? '')
+    for (const dir of [agentDir, work, other]) rmSync(dir, { recursive: true, force: true })
+    expect(connection.capabilities).toContain('session.list')
+    expect(events).toEqual([
+      {
+        type: 'sessions',
+        requestId: 'r1',
+        sessions: [
+          {
+            persistence: { version: 1, data: { sessionPath: newest } },
+            cwd: workPath,
+            title: 'newest question',
+            description: 'newest question',
+            updatedAt: expect.any(String),
+          },
+        ],
+      },
+    ])
+  })
+
   test('fails a request it cannot serve with the reason', async () => {
     const launches: string[][] = []
     const recordingSpawn: SpawnProcess = (command, args, options) => {
@@ -127,14 +174,18 @@ describe('connectOmoProvider', () => {
     })
     const events = collect(missing)
     await missing.send(openInput)
-    await missing.send({ type: 'sessions', requestId: 'r2' })
+    await missing.send({
+      type: 'session.archive',
+      requestId: 'r2',
+      persistence: { version: 1, data: { sessionPath: '/agent/sessions/old.jsonl' } },
+    })
     await missing.send({ type: 'session.interrupt', requestId: 'r3', sessionId: 's1' })
     await missing.send({ type: 'session.can_stop_runtime', requestId: 'r4', sessionId: 's1' })
     const [args] = launches
     rmSync(args?.[args.indexOf('--extension') + 1] ?? '')
     expect(events).toEqual([
       { type: 'request.failed', requestId: 'open-1', error: { message: 'OmO was not found: /nonexistent/omo' } },
-      { type: 'request.failed', requestId: 'r2', error: { message: 'paseomo does not support sessions' } },
+      { type: 'request.failed', requestId: 'r2', error: { message: 'paseomo does not support session.archive' } },
       { type: 'request.failed', requestId: 'r3', error: { message: 'Unknown session s1' } },
       { type: 'request.failed', requestId: 'r4', error: { message: 'Unknown session s1' } },
     ])
@@ -218,4 +269,15 @@ function collect(connection: ReturnType<typeof connectOmoProvider>): ProviderEve
   const events: ProviderEvent[] = []
   connection.onEvent((event) => events.push(event))
   return events
+}
+
+function sessionFile(cwd: string, prompts: string[]): string {
+  const header = { type: 'session', version: 3, id: crypto.randomUUID(), timestamp: '2026-11-13T00:00:00.000Z', cwd }
+  const entries = prompts.map((text, index) => ({
+    type: 'message',
+    id: `u${index}`,
+    parentId: index === 0 ? null : `u${index - 1}`,
+    message: { role: 'user', content: text, timestamp: 0 },
+  }))
+  return [header, ...entries].map((line) => JSON.stringify(line)).join('\n')
 }

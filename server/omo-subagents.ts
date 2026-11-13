@@ -153,10 +153,10 @@ export async function watchOmoSubagents(
       const version = `${stat.size}:${stat.mtimeMs}:${active}`
       if (files.get(task.taskId) === version) return
       files.set(task.taskId, version)
-      const entries = parseOmoSessionFile(await fs.readFile(path, 'utf8'))
-      if (!entries.ok) return showConversationFailure(task.taskId, entries.error.reason)
+      const file = parseOmoSessionFile(await fs.readFile(path, 'utf8'))
+      if (!file.ok) return showConversationFailure(task.taskId, file.error.reason)
       showConversationFailure(task.taskId, undefined)
-      const items = toTimelineItems(entries.value)
+      const items = toTimelineItems(file.value.entries)
       for (const item of active ? items : failRunningToolCalls(items, 'The subtask ended before the tool finished'))
         emit({ type: 'timeline.item', sessionId: subagentSessionId(parent.sessionId, task.taskId), item })
     } catch (error) {
