@@ -57,12 +57,13 @@ describe('connectOmoProvider', () => {
       'session.opened',
       'session.config',
       'session.usage',
+      'session.commands',
       'session.ready',
       'session.can_stop_runtime',
       'session.can_stop_runtime',
       'request.completed',
     ])
-    expect(events.slice(4, 6)).toEqual([
+    expect(events.slice(5, 7)).toEqual([
       { type: 'session.can_stop_runtime', requestId: 'r2', sessionId: 's1', canStop: true },
       { type: 'session.can_stop_runtime', requestId: 'r3', sessionId: 'task:s1:st_1', canStop: true },
     ])
@@ -179,6 +180,7 @@ const answers = {
   },
   get_state: { sessionId: 'omo-catalog', model: { provider: 'anthropic', id: 'claude-sonnet-9' }, thinkingLevel: 'off' },
   get_session_stats: { tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, cost: 0 },
+  get_commands: { commands: [] },
 }
 let buffered = ''
 process.stdin.setEncoding('utf8')
