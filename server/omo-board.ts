@@ -10,7 +10,14 @@ import type { ConnectSocket } from './omo-channel'
 import { parseDagRun } from './omo-dag'
 import { omoProjectDir } from './omo-paths'
 import { listOmoHostSessions } from './omo-subagents'
-import { findTaskLiveness, type HostSessions, type OmoTask, type ParentLiveness, parseOmoTask } from './omo-task'
+import {
+  activeTaskStatuses,
+  findTaskLiveness,
+  type HostSessions,
+  type OmoTask,
+  type ParentLiveness,
+  parseOmoTask,
+} from './omo-task'
 
 export type BoardFs = Pick<typeof fsPromises, 'realpath' | 'readdir' | 'stat' | 'readFile' | 'lstat' | 'open'>
 export type OmoBoard = {
@@ -183,7 +190,7 @@ export function createOmoBoard(
       const tasks = records.flatMap(({ task }): OmoTask[] => (task ? [task] : []))
       const shardParents = new Set(
         tasks
-          .filter((task) => task.hosting === 'shard' && task.status !== 'completed')
+          .filter((task) => task.hosting === 'shard' && activeTaskStatuses.includes(task.status))
           .map((task) => task.parentSessionId),
       )
       const hosts = new Map<string, HostSessions>()

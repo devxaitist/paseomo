@@ -38,6 +38,8 @@ export type HostSessions =
   | { kind: 'unknown'; reason: string }
 export type ParentState = ({ kind: 'live'; since: string } | { kind: 'closed' }) & { agentId?: string }
 export type ParentLiveness = ReadonlyMap<string, ParentState>
+
+export const activeTaskStatuses: readonly OmoTaskStatus[] = ['pending', 'running', 'paused']
 export type TaskView =
   | { readable: true; task: OmoTask; liveness?: TaskLiveness }
   | { readable: false; taskId?: string; reason: string }
@@ -103,7 +105,7 @@ export function findTaskLiveness(
 ): ReadonlyMap<string, TaskLiveness> {
   const liveness = new Map<string, TaskLiveness>()
   for (const task of tasks) {
-    if (task.status !== 'pending' && task.status !== 'running' && task.status !== 'paused') continue
+    if (!activeTaskStatuses.includes(task.status)) continue
     const value = match(task.hosting)
       .with('parent', (): TaskLiveness => {
         const parent = parents.get(task.parentSessionId)
@@ -195,7 +197,7 @@ export function toSubagentEvents(
     state,
     ...(state === 'failed' ? { error: { message: task.errorMessage ?? task.status } } : {}),
   })
-  const wasActive = previousStatus === 'pending' || previousStatus === 'running' || previousStatus === 'paused'
+  const wasActive = previousStatus !== undefined && activeTaskStatuses.includes(previousStatus)
   const turned =
     previousStatus === task.status
       ? undefined

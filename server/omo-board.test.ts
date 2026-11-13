@@ -122,6 +122,17 @@ describe('createOmoBoard run', () => {
     expect(shown.run.nodes.find((node) => node.id === 'done')?.output).toHaveLength(4000)
   })
 
+  test('does not ask the shard host when the task of a running node has already ended', async () => {
+    const setup = folders()
+    writeRun(setup, run('dag_1'))
+    const ended = { ...task('st_shard', 'process'), status: 'lost' }
+    writeTask(setup, ended)
+    const board = boardFor(setup)
+    board.setLaunch(launch)
+    expect(await board.board.run(setup.workspace, 'dag_1')).toMatchObject({ kind: 'run' })
+    expect(board.connects()).toBe(0)
+  })
+
   test('reports a run that disappeared and one it cannot read', async () => {
     const setup = folders()
     writeFileSync(join(runsDir(setup), 'dag_broken.json'), JSON.stringify({ ...run('dag_broken'), schemaVersion: 9 }))
@@ -173,11 +184,17 @@ function boardFor(
     calls.push({ command, args, cwd: options?.cwd, env: options?.env })
     return exec(command, args, options)
   }
-  const board = createOmoBoard(recordingExec, connectAfterListeners, fsPromises, parents, () => current)
+  let connects = 0
+  const countingConnect: Parameters<typeof createOmoBoard>[1] = (path) => {
+    connects += 1
+    return connectAfterListeners(path)
+  }
+  const board = createOmoBoard(recordingExec, countingConnect, fsPromises, parents, () => current)
   return {
     board,
     parents,
     calls: () => calls,
+    connects: () => connects,
     setLaunch: (next: ProviderLaunch) => {
       current = next
     },
