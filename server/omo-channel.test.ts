@@ -47,6 +47,7 @@ describe('launchOmo', () => {
     expect(options?.cwd).toBe(launch.cwd)
     expect(JSON.parse(options?.env[mcpServersEnvName] ?? '')).toEqual(mcpServers)
     expect(options?.env.OMO_RPC_CLIENT_CAPABILITIES).toBe('question,extension_events')
+    expect(options?.env.SENPI_PROMPT_SURFACE).toBe('app')
     expect(options?.env.LANG).toBe('ko_KR.UTF-8')
   })
 
