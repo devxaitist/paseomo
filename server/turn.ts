@@ -98,6 +98,11 @@ export function applyToTurn(state: TurnState, input: SessionInput): { state: Tur
         .exhaustive()
       return finish(state.turnId, { kind: 'failed', message })
     })
+    .with({ kind: 'prompt_handled' }, ({ clientMessageId }) =>
+      state.kind === 'running' && state.origin.kind === 'prompt' && state.origin.clientMessageId === clientMessageId
+        ? finish(state.turnId, { kind: 'completed' })
+        : unchanged,
+    )
     .with({ kind: 'omo_event' }, ({ event }) =>
       match(event)
         .with({ type: 'agent_start' }, () => {

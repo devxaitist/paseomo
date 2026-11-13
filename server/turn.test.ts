@@ -71,6 +71,11 @@ describe('applyToTurn', () => {
     expect(state.kind).toBe('running')
   })
 
+  test('keeps the running turn when a command steered into it was handled by OmO', () => {
+    const { state } = run(idle, [prompt('m1'), prompt('m2'), { kind: 'prompt_handled', clientMessageId: 'm2' }])
+    expect(state).toMatchObject({ kind: 'running', turnId: 'turn-1' })
+  })
+
   test('fails the running turn when the prompt request fails or OmO exits', () => {
     const rejected = run(idle, [
       prompt('m1'),

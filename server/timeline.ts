@@ -224,6 +224,12 @@ export function applyToTimeline(
         }),
       ),
     }))
-    .with({ kind: 'prompt_failed' }, { kind: 'ui_answered' }, { kind: 'ui_timed_out' }, () => unchanged)
+    .with(
+      { kind: 'prompt_failed' },
+      { kind: 'prompt_handled' },
+      { kind: 'ui_answered' },
+      { kind: 'ui_timed_out' },
+      () => unchanged,
+    )
     .exhaustive()
 }
