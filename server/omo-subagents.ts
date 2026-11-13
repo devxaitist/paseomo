@@ -21,7 +21,7 @@ import {
 } from './omo-task'
 
 export type SubagentFs = Pick<typeof fsPromises, 'readdir' | 'readFile' | 'stat' | 'lstat' | 'open'>
-export type OmoSubagents = { update(tasks: JsonValue[]): void; close(): void }
+export type OmoSubagents = { update(tasks: JsonValue[]): void; mayHaveLiveTasks(): boolean; close(): void }
 
 export async function listOmoHostSessions(
   connect: ConnectSocket,
@@ -247,6 +247,12 @@ export async function watchOmoSubagents(
         schedule()
       })()
     },
+    mayHaveLiveTasks: () =>
+      [...tasks.values()].some((task) => {
+        if (!isActive(task)) return false
+        const view = views.get(task.taskId)
+        return !(view?.readable === true && view.liveness === 'orphaned')
+      }),
     close: () => {
       closed = true
       judge()

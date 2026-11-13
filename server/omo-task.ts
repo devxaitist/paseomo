@@ -133,7 +133,18 @@ export function findTaskLiveness(
 }
 
 export function subagentSessionId(parentSessionId: string, taskId: string): string {
-  return `task:${parentSessionId}:${taskId}`
+  return `${subagentSessionPrefix}${parentSessionId}:${taskId}`
+}
+
+export function parseSubagentSessionId(
+  sessionId: string,
+): Result<{ parentSessionId: string; taskId: string }, ParseError> {
+  const rest = sessionId.startsWith(subagentSessionPrefix) ? sessionId.slice(subagentSessionPrefix.length) : ''
+  const split = rest.lastIndexOf(':')
+  if (split <= 0 || split === rest.length - 1) {
+    return { ok: false, error: { reason: `${sessionId} is not a subtask session id` } }
+  }
+  return { ok: true, value: { parentSessionId: rest.slice(0, split), taskId: rest.slice(split + 1) } }
 }
 
 export function toSubagentEvents(
@@ -175,7 +186,7 @@ export function toSubagentEvents(
             type: 'session.opened',
             sessionId,
             parentSessionId: parent.sessionId,
-            capabilities: [],
+            capabilities: ['session.can_stop_runtime'],
             restoration: 'parent',
             cwd: parent.cwd,
             ...(next.readable && next.task.summary ? { title: next.task.summary } : {}),
@@ -230,6 +241,7 @@ export function toSubagentEvents(
 }
 
 const shardStartGraceMs = 30_000
+const subagentSessionPrefix = 'task:'
 const taskStatuses: readonly OmoTaskStatus[] = [
   'pending',
   'running',

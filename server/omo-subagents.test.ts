@@ -154,6 +154,35 @@ describe('watchOmoSubagents', () => {
     expect(titles('st_1')).toEqual(['Not confirmed', 'Running'])
   })
 
+  test('says a subtask may still run unless it ended or was found disconnected', async () => {
+    const watched = await watch(projectFolder(), agentFolder())
+    const noticed = (taskId: string, title: string) =>
+      watched.events.some(
+        (event) =>
+          event.type === 'session.notice' &&
+          event.sessionId === `task:paseo-parent:${taskId}` &&
+          event.notice.title === title,
+      )
+    watched.subagents.update([item('st_1', { status: 'running', execution_mode: 'process' })])
+    await until(() => noticed('st_1', 'Disconnected'))
+    const disconnected = watched.subagents.mayHaveLiveTasks()
+    watched.subagents.update([
+      item('st_2', { status: 'running', execution_mode: 'process', created_at: new Date().toISOString() }),
+    ])
+    await until(() => noticed('st_2', 'Not confirmed'))
+    const unconfirmed = watched.subagents.mayHaveLiveTasks()
+    watched.subagents.update([item('st_2', { status: 'completed', execution_mode: 'process' })])
+    await until(() =>
+      watched.events.some(
+        (event) =>
+          event.type === 'session.turn' && event.sessionId === 'task:paseo-parent:st_2' && event.state === 'completed',
+      ),
+    )
+    const ended = watched.subagents.mayHaveLiveTasks()
+    watched.subagents.close()
+    expect([disconnected, unconfirmed, ended]).toEqual([false, true, false])
+  })
+
   test('shows a record it cannot read and a finished subtask without its conversation file', async () => {
     const watched = await watch(projectFolder())
     watched.subagents.update([item('st_1', { status: 'zombie' }), item('st_2', { status: 'completed' })])

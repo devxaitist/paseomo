@@ -42,13 +42,14 @@ describe('connectOmoProvider', () => {
     ])
   })
 
-  test('opens a session with the session environment over the launch environment and keeps OmO running on idle cleanup', async () => {
+  test('opens a session with the session environment over the launch environment and lets idle cleanup stop it and its subtask views', async () => {
     const omo = fakeOmo()
     const connection = connectOmoProvider(omo.spawn, createConnection, fsPromises, new Map(), connectRequest)
     const events = collect(connection)
     await connection.send(openInput)
     await connection.send({ type: 'session.can_stop_runtime', requestId: 'r2', sessionId: 's1' })
-    await connection.send({ type: 'session.close', requestId: 'r3', sessionId: 's1' })
+    await connection.send({ type: 'session.can_stop_runtime', requestId: 'r3', sessionId: 'task:s1:st_1' })
+    await connection.send({ type: 'session.close', requestId: 'r4', sessionId: 's1' })
     const [args] = omo.launches()
     rmSync(args?.[args.indexOf('--extension') + 1] ?? '')
     expect(omo.envs()[0]).toMatchObject({ PATH: '/launch/bin', PASEO_AGENT_ID: 'agent-1', LANG: 'ko_KR.UTF-8' })
@@ -57,9 +58,13 @@ describe('connectOmoProvider', () => {
       'session.config',
       'session.ready',
       'session.can_stop_runtime',
+      'session.can_stop_runtime',
       'request.completed',
     ])
-    expect(events[3]).toEqual({ type: 'session.can_stop_runtime', requestId: 'r2', sessionId: 's1', canStop: false })
+    expect(events.slice(3, 5)).toEqual([
+      { type: 'session.can_stop_runtime', requestId: 'r2', sessionId: 's1', canStop: true },
+      { type: 'session.can_stop_runtime', requestId: 'r3', sessionId: 'task:s1:st_1', canStop: true },
+    ])
     expect(omo.exitCodes()).toEqual([0])
   })
 
@@ -122,12 +127,14 @@ describe('connectOmoProvider', () => {
     await missing.send(openInput)
     await missing.send({ type: 'sessions', requestId: 'r2' })
     await missing.send({ type: 'session.interrupt', requestId: 'r3', sessionId: 's1' })
+    await missing.send({ type: 'session.can_stop_runtime', requestId: 'r4', sessionId: 's1' })
     const [args] = launches
     rmSync(args?.[args.indexOf('--extension') + 1] ?? '')
     expect(events).toEqual([
       { type: 'request.failed', requestId: 'open-1', error: { message: 'OmO was not found: /nonexistent/omo' } },
       { type: 'request.failed', requestId: 'r2', error: { message: 'paseomo does not support sessions' } },
       { type: 'request.failed', requestId: 'r3', error: { message: 'Unknown session s1' } },
+      { type: 'request.failed', requestId: 'r4', error: { message: 'Unknown session s1' } },
     ])
   })
 })

@@ -185,6 +185,27 @@ describe('OmoSession', () => {
     ).toEqual(['ui-1', 'ui-2'])
   })
 
+  test('lets OmO stop only while no turn runs and no dialog waits for an answer', async () => {
+    const opened = await fakeOmo().open({})
+    const canceled = () =>
+      opened.events.filter((event) => event.type === 'session.turn' && event.state === 'canceled').length
+    opened.session.prompt(prompt('m1', 'start'))
+    await until(() => opened.events.some((event) => event.type === 'session.turn'))
+    const whileRunning = opened.session.canStopRuntime()
+    await opened.session.interrupt()
+    await until(() => canceled() === 1)
+    opened.session.prompt(prompt('m2', 'ask'))
+    await until(() => opened.events.filter((event) => event.type === 'session.permission').length === 2)
+    await opened.session.interrupt()
+    await until(() => canceled() === 2)
+    const whileAsking = opened.session.canStopRuntime()
+    opened.session.answer('ui-1', { behavior: 'allow', updatedInput: { answers: { 'Pick one': 'B' } } })
+    await until(() => opened.events.filter((event) => event.type === 'session.permission_resolved').length === 2)
+    const idle = opened.session.canStopRuntime()
+    await opened.session.close()
+    expect([whileRunning, whileAsking, idle]).toEqual([false, false, true])
+  })
+
   test('switches the model for this session only, publishes what OmO reports and refuses a mode change', async () => {
     const omo = fakeOmo()
     const opened = await omo.open({})
@@ -247,6 +268,20 @@ describe('OmoSession', () => {
     await Bun.sleep(2500)
     expect(shownAtExit).toBe(true)
     expect(reads).toBe(readsAtExit)
+  })
+
+  test('keeps OmO while a background subtask may still run and lets it stop once OmO has exited', async () => {
+    const opened = await fakeOmo().open({})
+    opened.session.prompt(prompt('m1', 'delegate to a shard'))
+    await until(() =>
+      opened.events.some((event) => event.type === 'session.notice' && event.sessionId === 'task:s1:st_1'),
+    )
+    opened.session.prompt(prompt('m2', 'finish'))
+    await until(() => opened.events.some((event) => event.type === 'session.turn' && event.state === 'completed'))
+    const whileSubtaskMayRun = opened.session.canStopRuntime()
+    opened.session.prompt(prompt('m3', 'crash'))
+    await until(() => opened.events.some((event) => event.type === 'session.runtime_failed'))
+    expect([whileSubtaskMayRun, opened.session.canStopRuntime()]).toEqual([false, true])
   })
 
   test('reports OmO exiting on its own as a runtime failure, but not a close it was asked for', async () => {
@@ -352,11 +387,11 @@ const handlers = {
           thinkingLevel,
         }),
   prompt: (command) => {
-    if (command.message === 'delegate') {
+    if (command.message === 'delegate' || command.message === 'delegate to a shard') {
       const task = (taskId) => ({
         task_id: taskId,
         status: 'running',
-        execution_mode: 'in-process',
+        execution_mode: command.message === 'delegate' ? 'in-process' : 'process',
         task_summary: 'Count lines',
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
