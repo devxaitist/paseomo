@@ -10,6 +10,7 @@ import type {
 } from '@getpaseo/plugin/server/provider'
 import { match } from 'ts-pattern'
 import type { ParseError, Result } from '../shared/result'
+import { asJsonObject } from './json'
 import {
   type ConnectSocket,
   describeOmoClose,
@@ -304,7 +305,8 @@ export async function openOmoSession(
         void channel
           .request({ type: 'prompt', message: text, ...(steering ? { streamingBehavior: 'steer' } : {}) }, undefined)
           .then((sent) => {
-            if (!sent.ok) apply({ kind: 'prompt_failed', clientMessageId, error: sent.error })
+            if (!sent.ok) return apply({ kind: 'prompt_failed', clientMessageId, error: sent.error })
+            if (asJsonObject(sent.value)?.disposition === 'handled') apply({ kind: 'prompt_handled', clientMessageId })
           })
       },
       answer: (permissionId, response) => apply({ kind: 'ui_answered', requestId: permissionId, response }),

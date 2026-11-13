@@ -343,6 +343,16 @@ describe('OmoSession', () => {
     expect([whileSubtaskMayRun, opened.session.canStopRuntime()]).toEqual([false, true])
   })
 
+  test('ends the turn of a command that OmO handled itself without running the agent', async () => {
+    const opened = await fakeOmo().open({})
+    opened.session.prompt(prompt('m1', '/websearch'))
+    await until(() => opened.events.some((event) => event.type === 'session.turn' && event.state !== 'started'))
+    expect(opened.events.filter((event) => event.type === 'session.turn')).toEqual([
+      { type: 'session.turn', sessionId: 's1', turnId: 'turn-1', state: 'started' },
+      { type: 'session.turn', sessionId: 's1', turnId: 'turn-1', state: 'completed' },
+    ])
+  })
+
   test('shows what OmO notifies after the first prompt, but not the notices it gives while starting', async () => {
     const opened = await fakeOmo({ FAKE_NOTIFY_AT_START: "Non-recommended model 'gemini-3.1-pro-preview'" }).open({})
     opened.session.prompt(prompt('m1', 'notify'))
@@ -494,6 +504,10 @@ const handlers = {
           thinkingLevel,
         }),
   prompt: (command) => {
+    if (command.message === '/websearch') {
+      write({ type: 'extension_ui_request', id: 'n-ws', method: 'notify', message: 'Web search active', notifyType: 'info' })
+      return respond(command, true, { disposition: 'handled' })
+    }
     if (command.message === 'delegate' || command.message === 'delegate to a shard') {
       const task = (taskId) => ({
         task_id: taskId,
