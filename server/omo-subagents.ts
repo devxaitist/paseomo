@@ -8,6 +8,7 @@ import { type ConnectSocket, connectOmoHost, readOmoAnswer } from './omo-channel
 import { shardSocketPath } from './omo-paths'
 import { failRunningToolCalls, parseOmoSessionFile, toTimelineItems } from './omo-session-file'
 import {
+  activeTaskStatuses,
   findTaskLiveness,
   type HostSessions,
   type OmoTask,
@@ -77,6 +78,8 @@ export async function watchOmoSubagents(
   const files = new Map<string, string>()
   const conversationFailures = new Map<string, string>()
   let hosts = new Map<string, HostSessions>()
+  let hostQuery: Promise<void> | undefined
+  let hostQueryStartedAt = 0
   let timer: ReturnType<typeof setInterval> | undefined
   let ticks = 0
   let busy = false
@@ -94,10 +97,18 @@ export async function watchOmoSubagents(
       publish(task.taskId, { readable: true, task, ...(judged ? { liveness: judged } : {}) })
     }
   }
-  const queryHost = async () => {
-    hosts = new Map([
-      [parent.omoSessionId, await listOmoHostSessions(connect, fs, parent.agentDir, parent.omoSessionId)],
-    ])
+  const queryHost = () => {
+    if (!hostQuery) {
+      hostQueryStartedAt = Date.now()
+      hostQuery = listOmoHostSessions(connect, fs, parent.agentDir, parent.omoSessionId)
+        .then((found) => {
+          hosts = new Map([[parent.omoSessionId, found]])
+        })
+        .finally(() => {
+          hostQuery = undefined
+        })
+    }
+    return hostQuery
   }
   const runningShardTasks = () => [...tasks.values()].filter((task) => task.hosting === 'shard' && isActive(task))
   const showConversationFailure = (taskId: string, reason: string | undefined) => {
@@ -230,7 +241,7 @@ export async function watchOmoSubagents(
         const unlisted = runningShardTasks().some(
           (task) => listed?.kind !== 'listed' || !listed.workers.some((worker) => worker.taskId === task.taskId),
         )
-        if (unlisted) await queryHost()
+        if (unlisted && Date.now() - hostQueryStartedAt >= tickMs) await queryHost()
         judge()
         for (const task of changed) await showConversation(task)
         schedule()
@@ -249,5 +260,5 @@ const hostQueryEveryTicks = 15
 const hostQueryDeadlineMs = 10_000
 
 function isActive(task: OmoTask): boolean {
-  return task.status === 'pending' || task.status === 'running' || task.status === 'paused'
+  return activeTaskStatuses.includes(task.status)
 }

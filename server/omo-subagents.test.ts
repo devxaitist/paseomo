@@ -124,6 +124,36 @@ describe('watchOmoSubagents', () => {
     ])
   })
 
+  test('asks the shard host on events at most every two seconds and sees a worker that came up after the first answer', async () => {
+    const agentDir = agentFolder()
+    const listing: { sessions: object[] } = { sessions: [] }
+    const host = await fakeHost(agentDir, 'parent-1', listing)
+    const watched = await watch(projectFolder(), agentDir)
+    const startedAt = new Date().toISOString()
+    const running = (taskId: string) =>
+      item(taskId, { status: 'running', execution_mode: 'process', created_at: startedAt })
+    const titles = (taskId: string) =>
+      watched.events.flatMap((event) =>
+        event.type === 'session.notice' && event.sessionId === `task:paseo-parent:${taskId}`
+          ? [event.notice.title]
+          : [],
+      )
+    watched.subagents.update([running('st_1')])
+    await until(() => titles('st_1').length === 1)
+    listing.sessions = [worker('st_1')]
+    for (let repeat = 0; repeat < 4; repeat += 1) watched.subagents.update([running('st_1')])
+    watched.subagents.update([running('st_2')])
+    await until(() => titles('st_2').length === 1)
+    const askedFirst = host.connections()
+    await Bun.sleep(2100)
+    watched.subagents.update([running('st_1')])
+    await until(() => titles('st_1').length === 2)
+    watched.subagents.close()
+    host.close()
+    expect([askedFirst, host.connections()]).toEqual([1, 2])
+    expect(titles('st_1')).toEqual(['Not confirmed', 'Running'])
+  })
+
   test('shows a record it cannot read and a finished subtask without its conversation file', async () => {
     const watched = await watch(projectFolder())
     watched.subagents.update([item('st_1', { status: 'zombie' }), item('st_2', { status: 'completed' })])
@@ -213,7 +243,9 @@ async function watch(projectDir: string, agentDir = agentFolder()) {
 }
 
 async function fakeHost(agentDir: string, parentSessionId: string, listing: object) {
+  let connections = 0
   const server = createServer((socket) => {
+    connections += 1
     let buffered = ''
     socket.setEncoding('utf8')
     socket.on('data', (chunk: string) => {
@@ -229,7 +261,7 @@ async function fakeHost(agentDir: string, parentSessionId: string, listing: obje
     })
   })
   await new Promise<void>((resolve) => server.listen(shardSocketPath(agentDir, parentSessionId), resolve))
-  return { close: () => server.close() }
+  return { close: () => server.close(), connections: () => connections }
 }
 
 function describeEvent(event: ProviderEvent): string {
