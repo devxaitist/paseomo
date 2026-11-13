@@ -4,6 +4,7 @@ import { match } from 'ts-pattern'
 import type { TaskLiveness } from '../shared/board'
 import type { ParseError, Result } from '../shared/result'
 import { asJsonObject } from './json'
+import { extractOmoErrorMessage } from './omo-error'
 
 export type OmoTaskStatus =
   | 'pending'
@@ -62,6 +63,7 @@ export function parseOmoTask(value: JsonValue): Result<OmoTask, ParseError> {
       error: { reason: `task ${taskId} has unknown execution_mode ${String(record.execution_mode)}` },
     }
   }
+  const errorMessage = nonEmptyText(record.error_message) ?? nonEmptyText(record.failure_reason)
   return {
     ok: true,
     value: {
@@ -76,7 +78,7 @@ export function parseOmoTask(value: JsonValue): Result<OmoTask, ParseError> {
       summary: nonEmptyText(record.task_summary) ?? nonEmptyText(record.name),
       liveProgress: nonEmptyText(record.live_progress) ?? nonEmptyText(asJsonObject(record.live_progress)?.activity),
       finalResponse: nonEmptyText(record.final_response),
-      errorMessage: nonEmptyText(record.error_message) ?? nonEmptyText(record.failure_reason),
+      errorMessage: errorMessage === undefined ? undefined : extractOmoErrorMessage(errorMessage),
       createdAt,
       updatedAt,
     },

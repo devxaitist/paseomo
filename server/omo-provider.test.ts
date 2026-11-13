@@ -175,6 +175,12 @@ describe('connectOmoProvider', () => {
     const events = collect(missing)
     await missing.send(openInput)
     await missing.send({
+      ...openInput,
+      requestId: 'open-2',
+      sessionId: 's2',
+      config: { ...openInput.config, cwd: '/nonexistent/paseomo-work' },
+    })
+    await missing.send({
       type: 'session.archive',
       requestId: 'r2',
       persistence: { version: 1, data: { sessionPath: '/agent/sessions/old.jsonl' } },
@@ -185,6 +191,11 @@ describe('connectOmoProvider', () => {
     rmSync(args?.[args.indexOf('--extension') + 1] ?? '')
     expect(events).toEqual([
       { type: 'request.failed', requestId: 'open-1', error: { message: 'OmO was not found: /nonexistent/omo' } },
+      {
+        type: 'request.failed',
+        requestId: 'open-2',
+        error: { message: 'The working folder does not exist: /nonexistent/paseomo-work' },
+      },
       { type: 'request.failed', requestId: 'r2', error: { message: 'paseomo does not support session.archive' } },
       { type: 'request.failed', requestId: 'r3', error: { message: 'Unknown session s1' } },
       { type: 'request.failed', requestId: 'r4', error: { message: 'Unknown session s1' } },

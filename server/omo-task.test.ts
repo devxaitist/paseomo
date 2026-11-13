@@ -33,6 +33,15 @@ describe('parseOmoTask', () => {
     })
   })
 
+  test('unwraps the provider error a failed task records', () => {
+    const failed = parseOmoTask({
+      ...taskRecord,
+      status: 'error',
+      error_message: JSON.stringify({ error: { code: 403, message: 'Request rejected for this model.' } }),
+    })
+    expect(failed.ok && failed.value.errorMessage).toBe('403 Request rejected for this model.')
+  })
+
   test('refuses a task whose status or execution mode it does not know', () => {
     expect(parseOmoTask({ ...taskRecord, status: 'queued' }).ok).toBe(false)
     expect(parseOmoTask({ ...taskRecord, execution_mode: 'remote' }).ok).toBe(false)

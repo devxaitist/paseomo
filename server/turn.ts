@@ -1,5 +1,6 @@
 import type { ProviderEvent } from '@getpaseo/plugin/server/provider'
 import { match } from 'ts-pattern'
+import { describeOmoClose } from './omo-channel'
 import type { SessionInput } from './session-input'
 
 export type TurnState =
@@ -121,14 +122,7 @@ export function applyToTurn(state: TurnState, input: SessionInput): { state: Tur
     )
     .with({ kind: 'channel_closed' }, ({ close }) => {
       if (state.kind !== 'running') return unchanged
-      const message = match(close)
-        .with(
-          { kind: 'exited' },
-          ({ code, stderrTail }) => `OmO exited with code ${String(code)}${stderrTail ? `: ${stderrTail}` : ''}`,
-        )
-        .with({ kind: 'disconnected' }, () => 'OmO disconnected')
-        .exhaustive()
-      return finish(state.turnId, { kind: 'failed', message })
+      return finish(state.turnId, { kind: 'failed', message: describeOmoClose(close) })
     })
     .with({ kind: 'ui_answered' }, { kind: 'ui_timed_out' }, () => unchanged)
     .exhaustive()

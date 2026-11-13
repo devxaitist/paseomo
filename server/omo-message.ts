@@ -1,6 +1,7 @@
 import type { JsonValue } from '@getpaseo/protocol/agent-types'
 import type { ParseError, Result } from '../shared/result'
 import { asJsonObject } from './json'
+import { extractOmoErrorMessage } from './omo-error'
 
 export type OmoAssistantBlock =
   | { type: 'text'; text: string }
@@ -35,7 +36,8 @@ export function parseOmoMessage(value: JsonValue): Result<OmoMessage, ParseError
       }
       return []
     })
-    const errorMessage = typeof message.errorMessage === 'string' ? message.errorMessage : undefined
+    const errorMessage =
+      typeof message.errorMessage === 'string' ? extractOmoErrorMessage(message.errorMessage) : undefined
     return { ok: true, value: { role, blocks, ...(errorMessage ? { errorMessage } : {}) } }
   }
   if (role === 'toolResult') {

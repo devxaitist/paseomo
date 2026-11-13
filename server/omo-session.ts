@@ -12,10 +12,10 @@ import { match } from 'ts-pattern'
 import type { ParseError, Result } from '../shared/result'
 import {
   type ConnectSocket,
+  describeOmoClose,
   type LaunchError,
   launchOmo,
   type OmoChannel,
-  type OmoChannelClose,
   type OmoCommand,
   type OmoLaunch,
   type OmoMcpServer,
@@ -259,7 +259,7 @@ export async function openOmoSession(
           parents.set(omoSessionId, { kind: 'closed', ...(agentId ? { agentId } : {}) })
           subagents?.close()
           if (closing) return
-          emit({ type: 'session.runtime_failed', sessionId, error: { message: describeClose(close) } })
+          emit({ type: 'session.runtime_failed', sessionId, error: { message: describeOmoClose(close) } })
         })
         .exhaustive()
     }
@@ -392,15 +392,5 @@ function describeRequestError(error: OmoRequestError): string {
   return match(error)
     .with({ kind: 'closed' }, () => 'OmO closed')
     .with({ kind: 'failed' }, ({ reason }) => reason)
-    .exhaustive()
-}
-
-function describeClose(close: OmoChannelClose): string {
-  return match(close)
-    .with(
-      { kind: 'exited' },
-      ({ code, stderrTail }) => `OmO exited with code ${code}${stderrTail ? `: ${stderrTail}` : ''}`,
-    )
-    .with({ kind: 'disconnected' }, () => 'OmO disconnected')
     .exhaustive()
 }

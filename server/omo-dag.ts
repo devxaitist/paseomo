@@ -2,6 +2,7 @@ import type { JsonValue } from '@getpaseo/protocol/agent-types'
 import type { DagNode, DagNodeState, DagRun, DagRunStatus } from '../shared/board'
 import type { ParseError, Result } from '../shared/result'
 import { asJsonObject, parseJsonText } from './json'
+import { extractOmoErrorMessage } from './omo-error'
 
 export function parseDagRun(text: string): Result<DagRun, ParseError> {
   const parsed = parseJsonText(text)
@@ -68,6 +69,7 @@ function parseDagNode(value: JsonValue): Result<DagNode, ParseError> {
   if (!state) return { ok: false, error: { reason: `node ${node.id} has unknown state ${String(node.state)}` } }
   const route = asJsonObject(node.route)
   const stats = asJsonObject(node.runStats)
+  const failure = nonEmptyText(asJsonObject(node.error)?.message)
   return {
     ok: true,
     value: {
@@ -87,7 +89,7 @@ function parseDagNode(value: JsonValue): Result<DagNode, ParseError> {
       startedAt: nonEmptyText(node.startedAt),
       completedAt: nonEmptyText(node.completedAt),
       output: nonEmptyText(node.output),
-      failure: nonEmptyText(asJsonObject(node.error)?.message),
+      failure: failure === undefined ? undefined : extractOmoErrorMessage(failure),
       runtimeMs: optionalNumber(stats?.runtime_ms),
       tokensPerSecond: optionalNumber(stats?.tokens_per_second),
       costUsd: optionalNumber(stats?.cost_usd),

@@ -1,6 +1,7 @@
 import type { JsonValue } from '@getpaseo/protocol/agent-types'
 import type { ParseError, Result } from '../shared/result'
 import { asJsonObject, type JsonObject, parseJsonText } from './json'
+import { extractOmoErrorMessage } from './omo-error'
 import { type OmoMessage, parseOmoMessage } from './omo-message'
 import { type OmoSessionEntry, parseOmoSessionEntry } from './omo-session-file'
 import { type OmoUiRequest, parseOmoUiRequest } from './omo-ui'
@@ -71,7 +72,8 @@ function parseEvent(type: string, record: JsonObject): Result<OmoEvent | undefin
         : typeof last?.stopReason === 'string'
           ? 'stop'
           : 'other'
-    const errorMessage = typeof last?.errorMessage === 'string' ? { errorMessage: last.errorMessage } : {}
+    const errorMessage =
+      typeof last?.errorMessage === 'string' ? { errorMessage: extractOmoErrorMessage(last.errorMessage) } : {}
     return { ok: true, value: { type, stopReason, ...errorMessage, willRetry: record.willRetry === true } }
   }
   if (type === 'message_start') {

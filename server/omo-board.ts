@@ -45,7 +45,12 @@ export function createOmoBoard(
     if (!current) return { ok: false, error: 'Open an OmO agent once so paseomo knows how Paseo starts OmO' }
     const cwd = await fs.realpath(directory).then(
       (path): Result<string, string> => ({ ok: true, value: path }),
-      (error): Result<string, string> => ({ ok: false, error: `Cannot open ${directory}: ${describe(error)}` }),
+      (error): Result<string, string> => ({
+        ok: false,
+        error: isMissing(error)
+          ? `The working folder does not exist: ${directory}`
+          : `Cannot open ${directory}: ${describe(error)}`,
+      }),
     )
     if (!cwd.ok) return cwd
     const known = agentDirs.get(cwd.value)
@@ -63,17 +68,25 @@ export function createOmoBoard(
           timeout: agentDirTimeoutMs,
         })
           .then(
-            ({ stdout }): Result<{ stdout: string; exitCode: number }, string> => ({
+            ({ stdout, stderr }): Result<{ stdout: string; stderr: string; exitCode: number }, string> => ({
               ok: true,
-              value: { stdout, exitCode: 0 },
+              value: { stdout, stderr, exitCode: 0 },
             }),
             (error: {
               code?: unknown
               stdout?: unknown
+              stderr?: unknown
               killed?: boolean
-            }): Result<{ stdout: string; exitCode: number }, string> =>
+            }): Result<{ stdout: string; stderr: string; exitCode: number }, string> =>
               typeof error.code === 'number'
-                ? { ok: true, value: { stdout: String(error.stdout ?? ''), exitCode: error.code } }
+                ? {
+                    ok: true,
+                    value: {
+                      stdout: String(error.stdout ?? ''),
+                      stderr: String(error.stderr ?? ''),
+                      exitCode: error.code,
+                    },
+                  }
                 : {
                     ok: false,
                     error: error.killed

@@ -58,24 +58,37 @@ describe('createOmoBoard runs', () => {
     ])
   })
 
-  test("shows OmO's reason when it cannot pick its agent folder and a workspace folder that is gone", async () => {
+  test("shows OmO's reason or its error output when it cannot pick its agent folder, and a working folder that is gone", async () => {
     const setup = folders()
     const refused = boardFor(setup, async () => {
       throw Object.assign(new Error('Command failed'), {
         code: 1,
         stdout: JSON.stringify({ version: 1, ok: false, code: 'selection_failed', message: 'agent folder is a file' }),
+        stderr: '',
       })
     })
     refused.setLaunch(launch)
+    const rejected = boardFor(setup, async () => {
+      throw Object.assign(new Error('Command failed'), {
+        code: 1,
+        stdout: '',
+        stderr: 'Error: Unknown options: --profile, --json\n',
+      })
+    })
+    rejected.setLaunch(launch)
     const gone = boardFor(setup)
     gone.setLaunch(launch)
     expect(await refused.board.runs(setup.workspace)).toEqual({
       kind: 'unavailable',
       reason: 'OmO could not choose its agent folder: agent folder is a file',
     })
+    expect(await rejected.board.runs(setup.workspace)).toEqual({
+      kind: 'unavailable',
+      reason: 'OmO config agent-dir gave no version 1 answer (exit code 1): Error: Unknown options: --profile, --json',
+    })
     expect(await gone.board.runs(join(setup.workspace, 'removed'))).toEqual({
       kind: 'unavailable',
-      reason: expect.stringContaining('Cannot open'),
+      reason: `The working folder does not exist: ${join(setup.workspace, 'removed')}`,
     })
   })
 
