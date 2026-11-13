@@ -202,18 +202,20 @@ export function createOmoBoard(
         if (judged) nodeLiveness[nodeId] = judged
       }
       const parentAgentId = parents.get(run.parentSessionId)?.agentId
+      const truncatedOutputNodeIds = run.nodes.flatMap((node) =>
+        node.output && node.output.length > outputLimit ? [node.id] : [],
+      )
       return {
         kind: 'run',
         run: {
           ...run,
           nodes: run.nodes.map((node) =>
-            node.output && node.output.length > outputLimit
-              ? { ...node, output: node.output.slice(0, outputLimit) }
-              : node,
+            truncatedOutputNodeIds.includes(node.id) ? { ...node, output: node.output?.slice(0, outputLimit) } : node,
           ),
         },
         nodeLiveness,
         ...(parentAgentId ? { parentAgentId } : {}),
+        truncatedOutputNodeIds,
       }
     },
   }

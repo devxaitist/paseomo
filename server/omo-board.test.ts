@@ -104,7 +104,7 @@ describe('createOmoBoard runs', () => {
 })
 
 describe('createOmoBoard run', () => {
-  test('judges each running node by its parent or host, marks one without a task record unknown and links the parent agent', async () => {
+  test('judges each running node by its parent or host, marks one without a task record unknown, links the parent agent and names the outputs it cut', async () => {
     const setup = folders()
     writeRun(setup, run('dag_1'))
     writeTask(setup, task('st_parent', 'in-process'))
@@ -120,6 +120,7 @@ describe('createOmoBoard run', () => {
     expect(shown.nodeLiveness).toEqual({ in_parent: 'alive', in_shard: 'alive', no_record: 'unknown' })
     expect(shown.parentAgentId).toBe('agent-7')
     expect(shown.run.nodes.find((node) => node.id === 'done')?.output).toHaveLength(4000)
+    expect(shown.truncatedOutputNodeIds).toEqual(['done'])
   })
 
   test('does not ask the shard host when the task of a running node has already ended', async () => {
@@ -212,7 +213,7 @@ function run(runId: string) {
     waves: [{ index: 0, nodeIds: ['in_parent', 'in_shard', 'no_record', 'done'] }],
     edges: [],
     nodes: [
-      node('in_parent', 'running', 'st_parent'),
+      { ...node('in_parent', 'running', 'st_parent'), output: 'counting so far' },
       node('in_shard', 'running', 'st_shard'),
       node('no_record', 'running', 'st_missing'),
       { ...node('done', 'completed', 'st_done'), output: 'x'.repeat(5000) },

@@ -98,15 +98,16 @@ describe('toBoardView', () => {
           },
         ],
       },
-      { index: 1, nodes: [{ id: 'combine', label: 'Combine', state: 'pending' }] },
+      { index: 1, nodes: [{ id: 'combine', label: 'Combine', state: 'failed' }] },
     ])
     expect(view).not.toHaveProperty('detail')
     expect(view.parentAgentId).toBe('agent-7')
   })
 
-  test('opens the detail of a node with its task, stats and partial output', () => {
+  test('opens the detail of a node with its task, stats, failure, dependencies and output, saying when the output was cut', () => {
     const view = toBoardView('/work', loaded({ kind: 'runs', runs: [] }), selectedRun('count'), now)
-    if (view.kind !== 'run') throw new Error(view.kind)
+    const failed = toBoardView('/work', loaded({ kind: 'runs', runs: [] }), selectedRun('combine'), now)
+    if (view.kind !== 'run' || failed.kind !== 'run') throw new Error(`${view.kind} ${failed.kind}`)
     expect(view.detail).toEqual({
       id: 'count',
       label: 'Count lines',
@@ -117,7 +118,13 @@ describe('toBoardView', () => {
       prompt: 'Count the lines in notes.txt.',
       attempt: 1,
       stats: ['Ran for 8 s', '250 tokens/s', '$0.0020'],
-      output: 'notes.txt has 3 lines.',
+      dependencyLabels: [],
+      output: { text: 'notes.txt has 3 lines.', truncated: false },
+    })
+    expect(failed.detail).toMatchObject({
+      failure: 'Category "quick" has no usable model',
+      dependencyLabels: ['Count lines', 'Search'],
+      output: { text: 'Combined until it failed', truncated: true },
     })
   })
 
@@ -209,16 +216,24 @@ function selectedRun(nodeId: string | undefined) {
         id: 'combine',
         label: 'Combine',
         prompt: 'Combine.',
-        state: 'pending',
+        state: 'failed',
         dependsOn: ['count', 'search'],
         route: { kind: 'agent' },
-        attempt: 0,
+        attempt: 1,
+        output: 'Combined until it failed',
+        failure: 'Category "quick" has no usable model',
       },
     ],
   }
   return {
     runId: 'dag_1',
-    run: loaded<BoardRun>({ kind: 'run', run, nodeLiveness: { search: 'orphaned' }, parentAgentId: 'agent-7' }),
+    run: loaded<BoardRun>({
+      kind: 'run',
+      run,
+      nodeLiveness: { search: 'orphaned' },
+      parentAgentId: 'agent-7',
+      truncatedOutputNodeIds: ['combine'],
+    }),
     ...(nodeId ? { nodeId } : {}),
   }
 }

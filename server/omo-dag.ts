@@ -87,6 +87,7 @@ function parseDagNode(value: JsonValue): Result<DagNode, ParseError> {
       startedAt: nonEmptyText(node.startedAt),
       completedAt: nonEmptyText(node.completedAt),
       output: nonEmptyText(node.output),
+      failure: nonEmptyText(asJsonObject(node.error)?.message),
       runtimeMs: optionalNumber(stats?.runtime_ms),
       tokensPerSecond: optionalNumber(stats?.tokens_per_second),
       costUsd: optionalNumber(stats?.cost_usd),

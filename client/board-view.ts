@@ -20,7 +20,14 @@ export type NodeCard = {
   elapsed?: string
 }
 export type WaveColumn = { index: number; nodes: NodeCard[] }
-export type NodeDetail = NodeCard & { prompt: string; attempt: number; stats: string[]; output?: string }
+export type NodeDetail = NodeCard & {
+  prompt: string
+  attempt: number
+  stats: string[]
+  dependencyLabels: string[]
+  failure?: string
+  output?: { text: string; truncated: boolean }
+}
 export type BoardView =
   | { kind: 'no_directory' }
   | { kind: 'loading' }
@@ -120,7 +127,14 @@ export function toBoardView(
         ...(picked.tokensPerSecond === undefined ? [] : [`${Math.round(picked.tokensPerSecond)} tokens/s`]),
         ...(picked.costUsd === undefined ? [] : [`$${picked.costUsd.toFixed(picked.costUsd < 0.01 ? 4 : 2)}`]),
       ],
-      ...(picked.output ? { output: picked.output } : {}),
+      dependencyLabels: picked.dependsOn.flatMap((id) => {
+        const dependency = nodes.get(id)
+        return dependency ? [dependency.label] : []
+      }),
+      ...(picked.failure ? { failure: picked.failure } : {}),
+      ...(picked.output
+        ? { output: { text: picked.output, truncated: shown.truncatedOutputNodeIds.includes(picked.id) } }
+        : {}),
     }
     return {
       kind: 'run',

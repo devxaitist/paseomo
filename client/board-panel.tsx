@@ -206,6 +206,15 @@ function NodeDetailView({
       </View>
       <NodeFacts card={detail} colors={colors} styles={styles} />
       <Text style={styles.cardMeta}>Attempt {detail.attempt}</Text>
+      {detail.dependencyLabels.length === 0 ? null : (
+        <Text style={styles.cardMeta}>{`Depends on ${detail.dependencyLabels.join(', ')}`}</Text>
+      )}
+      {detail.failure === undefined ? null : (
+        <>
+          <Text style={[styles.heading, { color: colors.statusDanger }]}>Failed</Text>
+          <Text style={styles.detailText}>{detail.failure}</Text>
+        </>
+      )}
       <Text style={styles.heading}>Task</Text>
       <Text style={styles.detailText}>{detail.prompt}</Text>
       {detail.stats.length === 0 ? null : <Text style={styles.heading}>Stats</Text>}
@@ -216,8 +225,8 @@ function NodeDetailView({
       ))}
       {detail.output === undefined ? null : (
         <>
-          <Text style={styles.heading}>Partial output</Text>
-          <Text style={styles.detailText}>{detail.output}</Text>
+          <Text style={styles.heading}>{detail.output.truncated ? 'Partial output' : 'Output'}</Text>
+          <Text style={styles.detailText}>{detail.output.text}</Text>
         </>
       )}
     </ScrollView>
