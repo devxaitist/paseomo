@@ -30,6 +30,7 @@ import { omoProjectDir } from './omo-paths'
 import { parseOmoProtocolInfo } from './omo-protocol-info'
 import { failRunningToolCalls, parseOmoSessionFile, toTimelineItems } from './omo-session-file'
 import { parseOmoSessionRef } from './omo-session-ref'
+import { parseOmoSessionStats, toProviderUsage } from './omo-session-stats'
 import { type OmoState, parseOmoState } from './omo-state'
 import { type SubagentFs, watchOmoSubagents } from './omo-subagents'
 import type { ParentState } from './omo-task'
@@ -203,15 +204,32 @@ export async function openOmoSession(
   let closing = false
   let exited = false
   const timers = new Set<ReturnType<typeof setTimeout>>()
+  const reportUsage = async (turnId: string | undefined) => {
+    const stats = await readOmoAnswer(channel, { type: 'get_session_stats' }, parseOmoSessionStats, requestDeadlineMs)
+    if (!stats.ok) {
+      match(stats.error)
+        .with({ kind: 'request_failed', error: { kind: 'closed' } }, () => {})
+        .with({ kind: 'request_failed', error: { kind: 'failed' } }, ({ error }) =>
+          console.warn(`paseomo: get_session_stats failed: ${error.reason}`),
+        )
+        .with({ kind: 'response_unreadable' }, ({ reason }) => console.warn(`paseomo: ${reason}`))
+        .exhaustive()
+      return
+    }
+    if (closing) return
+    emit({ type: 'session.usage', sessionId, ...(turnId ? { turnId } : {}), usage: toProviderUsage(stats.value) })
+  }
   const apply = (input: SessionInput) => {
     const turned = applyToTurn(turn, input)
     const drawn = applyToTimeline(timeline, input)
     const asked = applyToPendingUi(pendingUi, input)
+    const endedTurnId = turn.kind === 'running' && turned.state.kind === 'idle' ? turn.turnId : undefined
     turn = turned.state
     timeline = drawn.state
     pendingUi = asked.state
     for (const event of [...turned.events, ...drawn.events, ...asked.events]) emit(event)
     for (const reply of asked.replies) replyToOmoUi(channel, reply)
+    if (endedTurnId !== undefined && input.kind !== 'channel_closed') void reportUsage(endedTurnId)
   }
 
   void (async () => {
@@ -244,6 +262,7 @@ export async function openOmoSession(
     }
   })()
 
+  await reportUsage(undefined)
   emit({ type: 'session.ready', requestId, sessionId })
   return {
     ok: true,
