@@ -7,13 +7,22 @@ import {
   type ProviderConnection,
   type ProviderEvent,
   type ProviderInput,
+  type ProviderSessionSummary,
 } from '@getpaseo/plugin/server/provider'
 import { match } from 'ts-pattern'
-import type { Result } from '../shared/result'
-import { type ConnectSocket, launchOmo, type OmoLaunch, type OmoRequestError, type SpawnProcess } from './omo-channel'
+import type { ParseError, Result } from '../shared/result'
+import {
+  type ConnectSocket,
+  launchOmo,
+  type OmoLaunch,
+  type OmoRequestError,
+  readOmoAnswer,
+  type SpawnProcess,
+} from './omo-channel'
 import { writeOmoExtension } from './omo-extension-file'
 import { omoExtensionSource } from './omo-extension-source'
 import { parseOmoModels, toProviderModels } from './omo-models'
+import { parseOmoProtocolInfo } from './omo-protocol-info'
 import {
   type ConfigureError,
   omoCapabilities,
@@ -21,6 +30,7 @@ import {
   type OpenSessionError,
   openOmoSession,
 } from './omo-session'
+import { type OmoSessionFile, parseOmoSessionFile, toProviderSessionSummary } from './omo-session-file'
 import { type ParentState, parseSubagentSessionId } from './omo-task'
 import { parseOmoState } from './omo-state'
 
@@ -123,8 +133,73 @@ export function connectOmoProvider(
           },
         })
       })
+      .with({ type: 'sessions' }, async ({ requestId, cwd, limit }) => {
+        const launch = await prepareLaunch(cwd ?? homedir(), {}, false)
+        if (!launch.ok) return fail(requestId, launch.error)
+        const launched = await launchOmo(spawn, launch.value, undefined, {})
+        if (!launched.ok) return fail(requestId, describeError(launched.error))
+        const info = await readOmoAnswer(
+          launched.value,
+          { type: 'get_protocol_info' },
+          parseOmoProtocolInfo,
+          sessionListDeadlineMs,
+        )
+        await launched.value.close()
+        if (!info.ok) return fail(requestId, describeError(info.error))
+        const sessionsDir = join(info.value.agentDir, 'sessions')
+        const folder =
+          cwd === undefined
+            ? undefined
+            : await fs.realpath(cwd).then(
+                (path) => path,
+                () => cwd,
+              )
+        const dirs = await fs.readdir(sessionsDir).then(
+          (names) => names,
+          (): string[] => [],
+        )
+        const paths = await Promise.all(
+          dirs.map((dir) =>
+            fs.readdir(join(sessionsDir, dir)).then(
+              (names) => names.filter((name) => name.endsWith('.jsonl')).map((name) => join(sessionsDir, dir, name)),
+              (): string[] => [],
+            ),
+          ),
+        )
+        const dated = await Promise.all(
+          paths.flat().map((path) =>
+            fs.stat(path).then(
+              (stat) => [{ path, mtime: stat.mtime }],
+              () => [],
+            ),
+          ),
+        )
+        const newest = dated
+          .flat()
+          .sort((a, b) => b.mtime.getTime() - a.mtime.getTime())
+          .slice(0, sessionScanLimit)
+        const sessions: ProviderSessionSummary[] = []
+        const unreadable: string[] = []
+        for (const { path, mtime } of newest) {
+          if (sessions.length >= (limit ?? sessionListLimit)) break
+          const file = await fs.readFile(path, 'utf8').then(
+            (text) => parseOmoSessionFile(text),
+            (error): Result<OmoSessionFile, ParseError> => ({ ok: false, error: { reason: String(error) } }),
+          )
+          if (!file.ok) {
+            unreadable.push(`${path}: ${file.error.reason}`)
+            continue
+          }
+          if (folder !== undefined && file.value.cwd !== folder) continue
+          const summary = toProviderSessionSummary(file.value, path, mtime)
+          if (summary) sessions.push(summary)
+        }
+        if (unreadable.length > 0) {
+          console.warn(`paseomo: skipped ${unreadable.length} OmO session files, first: ${unreadable[0]}`)
+        }
+        emit({ type: 'sessions', requestId, sessions })
+      })
       .with(
-        { type: 'sessions' },
         { type: 'session.revert' },
         { type: 'session.archive' },
         { type: 'session.unarchive' },
@@ -149,6 +224,9 @@ export function connectOmoProvider(
 }
 
 const catalogDeadlineMs = 60_000
+const sessionListDeadlineMs = 60_000
+const sessionListLimit = 20
+const sessionScanLimit = 200
 
 function describeError(error: OpenSessionError | ConfigureError | OmoRequestError): string {
   return match(error)

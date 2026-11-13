@@ -1,4 +1,8 @@
-import type { ProviderTimelineItem, ProviderToolCallDetail } from '@getpaseo/plugin/server/provider'
+import type {
+  ProviderSessionSummary,
+  ProviderTimelineItem,
+  ProviderToolCallDetail,
+} from '@getpaseo/plugin/server/provider'
 import type { JsonValue } from '@getpaseo/protocol/agent-types'
 import { match } from 'ts-pattern'
 import type { ParseError, Result } from '../shared/result'
@@ -8,8 +12,9 @@ import { type OmoMessage, parseOmoMessage } from './omo-message'
 export type OmoSessionEntry =
   | { kind: 'message'; id: string; parentId: string | null; message: OmoMessage }
   | { kind: 'other'; id: string; parentId: string | null }
+export type OmoSessionFile = { cwd: string; entries: OmoSessionEntry[] }
 
-export function parseOmoSessionFile(text: string): Result<OmoSessionEntry[], ParseError> {
+export function parseOmoSessionFile(text: string): Result<OmoSessionFile, ParseError> {
   const [headerLine = '', ...lines] = text.split('\n')
   const header = parseJsonText(headerLine)
   if (!header.ok) return { ok: false, error: { reason: `session header is not JSON: ${header.error.reason}` } }
@@ -18,6 +23,7 @@ export function parseOmoSessionFile(text: string): Result<OmoSessionEntry[], Par
   if (headerObject.version !== 3) {
     return { ok: false, error: { reason: `unsupported session version ${String(headerObject.version)}` } }
   }
+  if (typeof headerObject.cwd !== 'string') return { ok: false, error: { reason: 'session header has no cwd' } }
   const entries = lines.flatMap((line): OmoSessionEntry[] => {
     if (line.trim() === '') return []
     const parsed = parseJsonText(line)
@@ -25,7 +31,7 @@ export function parseOmoSessionFile(text: string): Result<OmoSessionEntry[], Par
     const entry = parseOmoSessionEntry(parsed.value)
     return entry.ok ? [entry.value] : []
   })
-  return { ok: true, value: entries }
+  return { ok: true, value: { cwd: headerObject.cwd, entries } }
 }
 
 export function parseOmoSessionEntry(value: JsonValue): Result<OmoSessionEntry, ParseError> {
@@ -127,6 +133,25 @@ export function toTimelineItems(entries: OmoSessionEntry[]): ProviderTimelineIte
   return items
 }
 
+export function toProviderSessionSummary(
+  file: OmoSessionFile,
+  sessionPath: string,
+  updatedAt: Date,
+): ProviderSessionSummary | undefined {
+  const prompts = toTimelineItems(file.entries).flatMap((item) => (item.type === 'user_message' ? [item.text] : []))
+  const first = prompts.at(0)
+  const last = prompts.at(-1)
+  if (first === undefined || last === undefined) return undefined
+  const preview = (text: string) => [...text.trim()].slice(0, sessionPreviewLength).join('')
+  return {
+    persistence: { version: 1, data: { sessionPath } },
+    cwd: file.cwd,
+    title: preview(first),
+    description: preview(last),
+    updatedAt: updatedAt.toISOString(),
+  }
+}
+
 export function failRunningToolCalls(items: ProviderTimelineItem[], error: string): ProviderTimelineItem[] {
   return items.map(
     (item): ProviderTimelineItem =>
@@ -147,3 +172,5 @@ export function toToolCallDetail(name: string, args: JsonValue): ProviderToolCal
   if (name === 'bash' && typeof input?.command === 'string') return { type: 'shell', command: input.command }
   return { type: 'unknown', input: args, output: null }
 }
+
+const sessionPreviewLength = 100
