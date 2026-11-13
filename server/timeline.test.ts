@@ -92,6 +92,27 @@ describe('applyToTimeline', () => {
     expect(items(events)).toEqual([{ type: 'notification', id: 'e1', level: 'info', message: 'Task done' }])
   })
 
+  test('opens a compaction as loading and closes it under the same id, warning with the reason when it failed', () => {
+    const { events } = run(start, [
+      omo({ type: 'compaction_start', requestId: 'c1', manual: false }),
+      omo({ type: 'compaction_end', requestId: 'c1', manual: false, tokensBefore: 84278 }),
+      omo({ type: 'compaction_start', requestId: 'c2', manual: true }),
+      omo({ type: 'compaction_end', requestId: 'c2', manual: true, errorMessage: 'Compaction failed: nothing older' }),
+    ])
+    expect(items(events)).toEqual([
+      { type: 'compaction', id: 'compaction:c1', status: 'loading', trigger: 'auto' },
+      { type: 'compaction', id: 'compaction:c1', status: 'completed', trigger: 'auto', preTokens: 84278 },
+      { type: 'compaction', id: 'compaction:c2', status: 'loading', trigger: 'manual' },
+      { type: 'compaction', id: 'compaction:c2', status: 'completed', trigger: 'manual' },
+      {
+        type: 'notification',
+        id: 'compaction:c2:error',
+        level: 'warning',
+        message: 'Compaction failed: nothing older',
+      },
+    ])
+  })
+
   test('warns with the reason when the Paseo tools could not be attached', () => {
     const { events } = run(start, [omo({ type: 'tools_unavailable', reason: 'invalid server config' })])
     expect(events).toMatchObject([
@@ -122,6 +143,7 @@ describe('applyToTimeline', () => {
 const start: TimelineState = {
   sessionId: 's',
   extensionPath: '/plugin/omo-extension.ts',
+  prompted: false,
   nextMessageSeq: 1,
   runningTools: new Map(),
 }

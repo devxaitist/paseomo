@@ -6,6 +6,7 @@ import type { SessionInput } from './session-input'
 export type TimelineState = {
   sessionId: string
   extensionPath: string
+  prompted: boolean
   nextMessageSeq: number
   message?: { key: string; texts: ReadonlyMap<number, string> }
   runningTools: ReadonlyMap<string, { name: string; detail: ProviderToolCallDetail }>
@@ -33,7 +34,7 @@ export function applyToTimeline(
 
   return match(input)
     .with({ kind: 'prompt_sent' }, ({ clientMessageId, text }) => ({
-      state,
+      state: { ...state, prompted: true },
       events: [publish({ type: 'user_message', id: `user:${clientMessageId}`, text, clientMessageId })],
     }))
     .with({ kind: 'omo_event' }, ({ event }) =>
@@ -76,7 +77,7 @@ export function applyToTimeline(
         })
         .with({ type: 'entry_appended' }, ({ entry }) => {
           if (entry.kind !== 'message') return unchanged
-          if (entry.message.role !== 'custom' && entry.message.role !== 'compactionSummary') return unchanged
+          if (entry.message.role !== 'custom') return unchanged
           return { state, events: toTimelineItems([entry]).map(publish) }
         })
         .with({ type: 'tool_start' }, ({ toolCallId, toolName, args }) => {
@@ -165,6 +166,44 @@ export function applyToTimeline(
           }
           return { state, events: [notice] }
         })
+        .with({ type: 'notify' }, ({ id, level, message }) =>
+          state.prompted
+            ? { state, events: [publish({ type: 'notification', id: `notify:${id}`, level, message })] }
+            : unchanged,
+        )
+        .with({ type: 'compaction_start' }, ({ requestId, manual }) => ({
+          state,
+          events: [
+            publish({
+              type: 'compaction',
+              id: `compaction:${requestId}`,
+              status: 'loading',
+              trigger: manual ? 'manual' : 'auto',
+            }),
+          ],
+        }))
+        .with({ type: 'compaction_end' }, ({ requestId, manual, tokensBefore, errorMessage }) => ({
+          state,
+          events: [
+            publish({
+              type: 'compaction',
+              id: `compaction:${requestId}`,
+              status: 'completed',
+              trigger: manual ? 'manual' : 'auto',
+              ...(tokensBefore === undefined ? {} : { preTokens: tokensBefore }),
+            }),
+            ...(errorMessage === undefined
+              ? []
+              : [
+                  publish({
+                    type: 'notification',
+                    id: `compaction:${requestId}:error`,
+                    level: 'warning',
+                    message: errorMessage,
+                  }),
+                ]),
+          ],
+        }))
         .otherwise(() => unchanged),
     )
     .with({ kind: 'channel_closed' }, () => ({

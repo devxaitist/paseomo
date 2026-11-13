@@ -23,6 +23,9 @@ export type OmoEvent =
   | { type: 'task_update'; parentSessionId: string; tasks: JsonValue[] }
   | { type: 'tools_unavailable'; reason: string }
   | { type: 'extension_error'; extensionPath: string; message: string }
+  | { type: 'notify'; id: string; level: 'info' | 'warning' | 'error'; message: string }
+  | { type: 'compaction_start'; requestId: string; manual: boolean }
+  | { type: 'compaction_end'; requestId: string; manual: boolean; tokensBefore?: number; errorMessage?: string }
 export type OmoLine =
   | { kind: 'response'; id: string; success: true; data: JsonValue }
   | { kind: 'response'; id: string; success: false; error: string }
@@ -59,6 +62,7 @@ export function parseOmoLine(line: string): Result<OmoLine, ParseError> {
 }
 
 const dialogMethods = new Set(['question', 'select', 'confirm', 'input', 'editor'])
+const notifyLevels = ['info', 'warning', 'error'] as const
 const questionOutcomes: readonly OmoQuestionOutcome[] = ['answered', 'comment-submitted', 'timed_out', 'cancelled']
 
 function parseEvent(type: string, record: JsonObject): Result<OmoEvent | undefined, ParseError> {
@@ -117,6 +121,13 @@ function parseEvent(type: string, record: JsonObject): Result<OmoEvent | undefin
     }
   }
   if (type === 'extension_ui_request') {
+    if (record.method === 'notify') {
+      if (typeof record.id !== 'string' || typeof record.message !== 'string') {
+        return { ok: false, error: { reason: 'notify has no id or message' } }
+      }
+      const level = notifyLevels.find((known) => known === record.notifyType) ?? 'info'
+      return { ok: true, value: { type: 'notify', id: record.id, level, message: record.message } }
+    }
     if (typeof record.method !== 'string' || !dialogMethods.has(record.method)) return { ok: true, value: undefined }
     const request = parseOmoUiRequest(record)
     return request.ok ? { ok: true, value: { type: 'ui_request', request: request.value } } : request
@@ -141,6 +152,22 @@ function parseEvent(type: string, record: JsonObject): Result<OmoEvent | undefin
       return { ok: true, value: { type: 'tools_unavailable', reason } }
     }
     return { ok: true, value: undefined }
+  }
+  if (type === 'compaction_start' || type === 'compaction_end') {
+    if (typeof record.requestId !== 'string') return { ok: false, error: { reason: `${type} has no requestId` } }
+    const manual = record.reason === 'manual'
+    if (type === 'compaction_start') return { ok: true, value: { type, requestId: record.requestId, manual } }
+    const tokensBefore = asJsonObject(record.result)?.tokensBefore
+    return {
+      ok: true,
+      value: {
+        type,
+        requestId: record.requestId,
+        manual,
+        ...(typeof tokensBefore === 'number' ? { tokensBefore } : {}),
+        ...(typeof record.errorMessage === 'string' ? { errorMessage: record.errorMessage } : {}),
+      },
+    }
   }
   if (type === 'extension_error' && typeof record.extensionPath === 'string') {
     const message = typeof record.error === 'string' ? record.error : 'extension error'
