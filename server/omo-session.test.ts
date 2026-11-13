@@ -27,6 +27,7 @@ describe('openOmoSession', () => {
       'session.opened',
       'timeline.item',
       'session.config',
+      'session.usage',
       'session.ready',
     ])
     expect(opened.events[0]).toMatchObject({
@@ -73,6 +74,7 @@ describe('openOmoSession', () => {
       'session.notice',
       'session.notice',
       'session.config',
+      'session.usage',
       'session.ready',
     ])
     expect(JSON.parse(omo.env().PASEOMO_MCP_SERVERS ?? '')).toEqual({
@@ -183,6 +185,31 @@ describe('OmoSession', () => {
     expect(
       opened.events.flatMap((event) => (event.type === 'session.permission_resolved' ? [event.permissionId] : [])),
     ).toEqual(['ui-1', 'ui-2'])
+  })
+
+  test('reports what the session used when it opens and each time a turn ends', async () => {
+    const omo = fakeOmo()
+    const opened = await omo.open({})
+    opened.session.prompt(prompt('m1', 'start'))
+    await until(() => opened.events.some((event) => event.type === 'session.turn'))
+    opened.session.prompt(prompt('m2', 'finish'))
+    await until(() => opened.events.filter((event) => event.type === 'session.usage').length === 2)
+    await opened.session.close()
+    expect(
+      opened.events.flatMap((event) =>
+        event.type === 'session.usage' ? [[event.turnId, event.usage.contextWindowUsedTokens]] : [],
+      ),
+    ).toEqual([
+      [undefined, 150],
+      ['turn-1', 150],
+    ])
+    expect(omo.received().filter((command) => command.type === 'get_session_stats')).toHaveLength(2)
+  })
+
+  test('opens without usage when OmO cannot report it', async () => {
+    const opened = await fakeOmo({ FAKE_STATS_FAIL: '1' }).open({})
+    await opened.session.close()
+    expect(opened.events.some((event) => event.type === 'session.usage')).toBe(false)
   })
 
   test('lets OmO stop only while no turn runs and no dialog waits for an answer', async () => {
@@ -376,6 +403,14 @@ const handlers = {
     respond(command, true)
   },
   get_available_models: (command) => respond(command, true, { models }),
+  get_session_stats: (command) =>
+    process.env.FAKE_STATS_FAIL
+      ? respond(command, false, null, 'stats unavailable')
+      : respond(command, true, {
+          tokens: { input: 120, output: 30, cacheRead: 0, cacheWrite: 0, total: 150 },
+          cost: 0.01,
+          contextUsage: { tokens: 150, contextWindow: 200000, percent: 0.1 },
+        }),
   get_protocol_info: (command) => respond(command, true, { agentDir: '/nonexistent-agent', protocolVersion: 1 }),
   get_state: (command) =>
     process.env.FAKE_STATE_FAILS
