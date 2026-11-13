@@ -1,6 +1,40 @@
 import { describe, expect, test } from 'bun:test'
 import type { BoardRun, DagRun } from '../shared/board'
-import { toBoardView } from './board-view'
+import { applyRpcAnswer, canStillChange, toBoardView } from './board-view'
+
+describe('applyRpcAnswer', () => {
+  test('keeps the last answer when a refresh fails and fails only when there is no earlier answer', () => {
+    const first = applyRpcAnswer<string>({ kind: 'loading' }, { ok: true, value: 'runs at 10:00' })
+    const once = applyRpcAnswer(first, { ok: false, error: 'timed out' })
+    const twice = applyRpcAnswer(once, { ok: false, error: 'plugin stopped' })
+    const back = applyRpcAnswer(twice, { ok: true, value: 'runs at 10:01' })
+    expect([first, once, twice, back]).toEqual([
+      { kind: 'loaded', value: 'runs at 10:00' },
+      { kind: 'stale', value: 'runs at 10:00', reason: 'timed out' },
+      { kind: 'stale', value: 'runs at 10:00', reason: 'plugin stopped' },
+      { kind: 'loaded', value: 'runs at 10:01' },
+    ])
+    expect(applyRpcAnswer<string>({ kind: 'loading' }, { ok: false, error: 'timed out' })).toEqual({
+      kind: 'failed',
+      reason: 'timed out',
+    })
+  })
+})
+
+describe('canStillChange', () => {
+  test('keeps reading a paused run and an answer that is not a run, and stops at a cancelled run', () => {
+    const withStatus = (status: DagRun['status']) => {
+      const answer = selectedRun(undefined).run.value
+      if (answer.kind !== 'run') throw new Error(answer.kind)
+      return { ...answer, run: { ...answer.run, status } }
+    }
+    expect([
+      canStillChange(withStatus('paused')),
+      canStillChange({ kind: 'unavailable', reason: 'Open an OmO agent once' }),
+      canStillChange(withStatus('cancelled')),
+    ]).toEqual([true, true, false])
+  })
+})
 
 describe('toBoardView', () => {
   test('shows what the panel can draw before it has runs: no folder, loading, a failed call and OmO unavailable', () => {
@@ -85,6 +119,26 @@ describe('toBoardView', () => {
       stats: ['Ran for 8 s', '250 tokens/s', '$0.0020'],
       output: 'notes.txt has 3 lines.',
     })
+  })
+
+  test('shows the last runs with a warning when a refresh fails, but not over a screen that already says what is wrong', () => {
+    const stale = <T>(value: T) => ({ kind: 'stale' as const, value, reason: 'timed out' })
+    const list = toBoardView('/work', stale({ kind: 'runs' as const, runs: [] }), undefined, now)
+    const run = toBoardView(
+      '/work',
+      loaded({ kind: 'runs', runs: [] }),
+      { ...selectedRun(undefined), run: stale(selectedRun(undefined).run.value) },
+      now,
+    )
+    const unavailable = toBoardView(
+      '/work',
+      loaded({ kind: 'runs', runs: [] }),
+      { runId: 'dag_1', run: stale<BoardRun>({ kind: 'unavailable', reason: 'Open an OmO agent once' }) },
+      now,
+    )
+    expect(list).toEqual({ kind: 'list', rows: [], refreshFailure: 'timed out' })
+    expect(run).toMatchObject({ kind: 'run', runId: 'dag_1', refreshFailure: 'timed out' })
+    expect(unavailable).toEqual({ kind: 'unavailable', reason: 'Open an OmO agent once' })
   })
 
   test('tells a selected run that disappeared from one it cannot read or cannot fetch', () => {

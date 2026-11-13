@@ -1,6 +1,12 @@
+import { match } from 'ts-pattern'
 import type { BoardList, BoardRun, DagNode, DagNodeState, DagRunStatus, TaskLiveness } from '../shared/board'
+import type { Result } from '../shared/result'
 
-export type RpcState<T> = { kind: 'loading' } | { kind: 'failed'; reason: string } | { kind: 'loaded'; value: T }
+export type RpcState<T> =
+  | { kind: 'loading' }
+  | { kind: 'failed'; reason: string }
+  | { kind: 'loaded'; value: T }
+  | { kind: 'stale'; value: T; reason: string }
 export type RunRow =
   | { kind: 'run'; runId: string; title: string; status: DagRunStatus; age: string }
   | { kind: 'unreadable'; runId: string; reason: string }
@@ -20,7 +26,7 @@ export type BoardView =
   | { kind: 'loading' }
   | { kind: 'failed'; reason: string }
   | { kind: 'unavailable'; reason: string }
-  | { kind: 'list'; rows: RunRow[] }
+  | { kind: 'list'; rows: RunRow[]; refreshFailure?: string }
   | {
       kind: 'run'
       runId: string
@@ -29,9 +35,38 @@ export type BoardView =
       columns: WaveColumn[]
       detail?: NodeDetail
       parentAgentId?: string
+      refreshFailure?: string
     }
   | { kind: 'run_unreadable'; runId: string; reason: string }
   | { kind: 'run_missing'; runId: string }
+
+export function applyRpcAnswer<T>(previous: RpcState<T>, answer: Result<T, string>): RpcState<T> {
+  if (answer.ok) return { kind: 'loaded', value: answer.value }
+  return match(previous)
+    .with(
+      { kind: 'loaded' },
+      { kind: 'stale' },
+      ({ value }): RpcState<T> => ({
+        kind: 'stale',
+        value,
+        reason: answer.error,
+      }),
+    )
+    .with({ kind: 'loading' }, { kind: 'failed' }, (): RpcState<T> => ({ kind: 'failed', reason: answer.error }))
+    .exhaustive()
+}
+
+export function canStillChange(answer: BoardRun): boolean {
+  return match(answer)
+    .with({ kind: 'run' }, ({ run }) =>
+      match(run.status)
+        .with('pending', 'running', 'paused', () => true)
+        .with('completed', 'failed', 'cancelled', () => false)
+        .exhaustive(),
+    )
+    .with({ kind: 'missing' }, { kind: 'unreadable' }, { kind: 'unavailable' }, () => true)
+    .exhaustive()
+}
 
 export function toBoardView(
   directory: string | null,
@@ -42,8 +77,9 @@ export function toBoardView(
   if (directory === null) return { kind: 'no_directory' }
   if (selected) {
     const { runId, run } = selected
-    if (run.kind !== 'loaded') return run
+    if (run.kind === 'loading' || run.kind === 'failed') return run
     const shown = run.value
+    const refreshFailure = run.kind === 'stale' ? run.reason : undefined
     if (shown.kind === 'unavailable') return shown
     if (shown.kind === 'missing') return { kind: 'run_missing', runId }
     if (shown.kind === 'unreadable') return { kind: 'run_unreadable', runId, reason: shown.reason }
@@ -94,12 +130,14 @@ export function toBoardView(
       columns,
       ...(detail ? { detail } : {}),
       ...(shown.parentAgentId ? { parentAgentId: shown.parentAgentId } : {}),
+      ...(refreshFailure ? { refreshFailure } : {}),
     }
   }
-  if (list.kind !== 'loaded') return list
+  if (list.kind === 'loading' || list.kind === 'failed') return list
   if (list.value.kind === 'unavailable') return list.value
   return {
     kind: 'list',
+    ...(list.kind === 'stale' ? { refreshFailure: list.reason } : {}),
     rows: list.value.runs.map(
       (run): RunRow =>
         run.kind === 'run'

@@ -6,8 +6,9 @@ import { match } from 'ts-pattern'
 import { z } from 'zod'
 import type { BoardList, BoardRun, DagNodeState, DagRunStatus } from '../shared/board'
 import { boardRunRpc, boardRunsRpc } from '../shared/board'
+import type { Result } from '../shared/result'
 import type { BoardView, NodeCard, NodeDetail, RpcState } from './board-view'
-import { toBoardView } from './board-view'
+import { applyRpcAnswer, canStillChange, toBoardView } from './board-view'
 
 export function BoardPanel(props: PluginWorkspacePanelProps) {
   const directory = useWorkspace(props.workspaceId, (workspace) => workspace.directory)
@@ -19,13 +20,22 @@ export function BoardPanel(props: PluginWorkspacePanelProps) {
   const { runId, nodeId } = selection
   useEffect(() => {
     if (directory === null) return
-    return poll(() => listRuns({ directory }), setList)
+    return poll(
+      () => listRuns({ directory }),
+      (answer) => setList((previous) => applyRpcAnswer(previous, answer)),
+      () => true,
+    )
   }, [directory, listRuns])
   useEffect(() => {
     if (directory === null || runId === undefined) return
     return poll(
       () => readRun({ directory, runId }),
-      (run) => setRunResult({ runId, run }),
+      (answer) =>
+        setRunResult((previous) => ({
+          runId,
+          run: applyRpcAnswer(previous?.runId === runId ? previous.run : { kind: 'loading' }, answer),
+        })),
+      canStillChange,
     )
   }, [directory, runId, readRun])
   const view = toBoardView(
@@ -46,6 +56,9 @@ export function BoardPanel(props: PluginWorkspacePanelProps) {
   const backWhenSelected = runId === undefined ? undefined : clearSelection
   return (
     <View style={styles.screen}>
+      {'refreshFailure' in view && view.refreshFailure !== undefined ? (
+        <Text style={styles.refreshWarning}>{`Could not refresh: ${view.refreshFailure}`}</Text>
+      ) : null}
       {match(view)
         .with({ kind: 'no_directory' }, () => <Notice styles={styles} text="This workspace has no folder" />)
         .with({ kind: 'loading' }, () => <Notice styles={styles} text="Loading…" />)
@@ -252,23 +265,31 @@ function Notice({
   )
 }
 
-function poll<T>(call: () => Promise<T>, report: (state: RpcState<T>) => void): () => void {
+function poll<T>(
+  call: () => Promise<T>,
+  report: (answer: Result<T, string>) => void,
+  keepPolling: (value: T) => boolean,
+): () => void {
   let active = true
+  let timer: ReturnType<typeof setTimeout> | undefined
   const tick = () => {
     call().then(
       (value) => {
-        if (active) report({ kind: 'loaded', value })
+        if (!active) return
+        report({ ok: true, value })
+        if (keepPolling(value)) timer = setTimeout(tick, pollIntervalMs)
       },
       (error: unknown) => {
-        if (active) report({ kind: 'failed', reason: error instanceof Error ? error.message : String(error) })
+        if (!active) return
+        report({ ok: false, error: error instanceof Error ? error.message : String(error) })
+        timer = setTimeout(tick, pollIntervalMs)
       },
     )
   }
   tick()
-  const timer = setInterval(tick, pollIntervalMs)
   return () => {
     active = false
-    clearInterval(timer)
+    clearTimeout(timer)
   }
 }
 
@@ -291,6 +312,7 @@ function boardStyles(theme: PluginWorkspacePanelProps['theme'], compact: boolean
     notice: { padding, gap },
     noticeTitle: { color: colors.foreground, fontSize: 16, fontWeight: '600' },
     noticeText: { color: colors.foregroundMuted, fontSize: 14 },
+    refreshWarning: { paddingHorizontal: padding, paddingVertical: 6, color: colors.statusWarning, fontSize: 13 },
     control: { color: colors.accent, fontSize: 14 },
     row: {
       flexDirection: 'row',
