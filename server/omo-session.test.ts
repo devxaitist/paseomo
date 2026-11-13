@@ -28,6 +28,7 @@ describe('openOmoSession', () => {
       'timeline.item',
       'session.config',
       'session.usage',
+      'session.commands',
       'session.ready',
     ])
     expect(opened.events[0]).toMatchObject({
@@ -75,6 +76,7 @@ describe('openOmoSession', () => {
       'session.notice',
       'session.config',
       'session.usage',
+      'session.commands',
       'session.ready',
     ])
     expect(JSON.parse(omo.env().PASEOMO_MCP_SERVERS ?? '')).toEqual({
@@ -204,6 +206,36 @@ describe('OmoSession', () => {
       ['turn-1', 150],
     ])
     expect(omo.received().filter((command) => command.type === 'get_session_stats')).toHaveLength(2)
+  })
+
+  test('lists the commands OmO knows and sends a command picked from that list as its slash text', async () => {
+    const omo = fakeOmo()
+    const opened = await omo.open({})
+    opened.session.prompt(command('m1', 'fix-tests', 'now'))
+    await until(() => opened.events.some((event) => event.type === 'session.turn'))
+    opened.session.prompt(command('m2', 'skill:debugging', ''))
+    await until(() => opened.events.some((event) => event.type === 'session.turn' && event.state === 'completed'))
+    await opened.session.close()
+    expect(opened.events.find((event) => event.type === 'session.commands')).toMatchObject({
+      commands: [
+        { name: 'fix-tests', description: 'Fix failing tests' },
+        { name: 'skill:debugging', description: 'Debug a failure' },
+      ],
+    })
+    expect(omo.received().filter((received) => received.type === 'prompt')).toEqual([
+      { type: 'prompt', message: '/fix-tests now' },
+      { type: 'prompt', message: '/skill:debugging', streamingBehavior: 'steer' },
+    ])
+  })
+
+  test('opens without a command list when OmO cannot list its commands', async () => {
+    const opened = await fakeOmo({ FAKE_COMMANDS_FAIL: '1' }).open({})
+    await opened.session.close()
+    expect(
+      opened.events.flatMap((event) =>
+        event.type === 'session.commands' || event.type === 'session.ready' ? [event.type] : [],
+      ),
+    ).toEqual(['session.ready'])
   })
 
   test('opens without usage when OmO cannot report it', async () => {
@@ -403,6 +435,15 @@ const handlers = {
     respond(command, true)
   },
   get_available_models: (command) => respond(command, true, { models }),
+  get_commands: (command) =>
+    process.env.FAKE_COMMANDS_FAIL
+      ? respond(command, false, null, 'commands unavailable')
+      : respond(command, true, {
+          commands: [
+            { name: 'fix-tests', description: 'Fix failing tests', source: 'prompt', syntax: 'slash' },
+            { name: 'skill:debugging', description: 'Debug a failure', source: 'skill', syntax: 'dollar' },
+          ],
+        }),
   get_session_stats: (command) =>
     process.env.FAKE_STATS_FAIL
       ? respond(command, false, null, 'stats unavailable')
@@ -525,6 +566,14 @@ function open(overrides: Partial<Extract<ProviderInput, { type: 'session.open' }
     config,
     history: 'replay' as const,
     ...overrides,
+  }
+}
+
+function command(clientMessageId: string, name: string, args: string) {
+  return {
+    clientMessageId,
+    delivery: 'auto' as const,
+    input: { type: 'command' as const, name, arguments: args },
   }
 }
 

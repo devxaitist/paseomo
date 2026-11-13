@@ -25,6 +25,7 @@ import {
   replyToOmoUi,
   type SpawnProcess,
 } from './omo-channel'
+import { parseOmoCommands } from './omo-commands'
 import { parseOmoModels, parseProviderModelId, toProviderModels } from './omo-models'
 import { omoProjectDir } from './omo-paths'
 import { parseOmoProtocolInfo } from './omo-protocol-info'
@@ -55,6 +56,7 @@ export type ConfigureError =
 
 export const omoCapabilities = [
   'prompt.message',
+  'prompt.command',
   'prompt.steer',
   'session.can_stop_runtime',
   'session.configure',
@@ -263,18 +265,30 @@ export async function openOmoSession(
   })()
 
   await reportUsage(undefined)
+  const commands = await readOmoAnswer(channel, { type: 'get_commands' }, parseOmoCommands, requestDeadlineMs)
+  if (commands.ok) emit({ type: 'session.commands', sessionId, commands: commands.value })
+  else
+    match(commands.error)
+      .with({ kind: 'request_failed', error: { kind: 'closed' } }, () => {})
+      .with({ kind: 'request_failed', error: { kind: 'failed' } }, ({ error }) =>
+        console.warn(`paseomo: get_commands failed: ${error.reason}`),
+      )
+      .with({ kind: 'response_unreadable' }, ({ reason }) => console.warn(`paseomo: ${reason}`))
+      .exhaustive()
   emit({ type: 'session.ready', requestId, sessionId })
   return {
     ok: true,
     value: {
       prompt: (prompt) => {
         const { clientMessageId } = prompt
-        const parts = match(prompt.input)
-          .with({ type: 'message' }, ({ content }) => content)
-          .with({ type: 'command' }, () => [])
+        const text = match(prompt.input)
+          .with({ type: 'message' }, ({ content }) => {
+            const texts = content.flatMap((part) => (part.type === 'text' ? [part.text] : []))
+            return texts.length === 0 || texts.length !== content.length ? undefined : texts.join('\n\n')
+          })
+          .with({ type: 'command' }, ({ name, arguments: args }) => (args === '' ? `/${name}` : `/${name} ${args}`))
           .exhaustive()
-        const texts = parts.flatMap((part) => (part.type === 'text' ? [part.text] : []))
-        if (texts.length === 0 || texts.length !== parts.length) {
+        if (text === undefined) {
           emit({
             type: 'session.prompt_result',
             sessionId,
@@ -284,7 +298,6 @@ export async function openOmoSession(
           return
         }
         const steering = turn.kind === 'running'
-        const text = texts.join('\n\n')
         apply({ kind: 'prompt_sent', clientMessageId, text })
         void channel
           .request({ type: 'prompt', message: text, ...(steering ? { streamingBehavior: 'steer' } : {}) }, undefined)
