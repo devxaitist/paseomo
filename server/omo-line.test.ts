@@ -52,6 +52,73 @@ describe('parseOmoLine', () => {
     ).toEqual({ ok: true, value: { kind: 'ignored', type: 'message_update' } })
   })
 
+  test('reads notifications with info as the default level, refuses one without an id and ignores progress lines', () => {
+    const notify = (record: object) =>
+      parseOmoLine(line({ type: 'extension_ui_request', method: 'notify', message: 'Command blocked', ...record }))
+    expect([notify({ id: 'n-1', notifyType: 'warning' }), notify({ id: 'n-2' })]).toEqual([
+      {
+        ok: true,
+        value: { kind: 'event', event: { type: 'notify', id: 'n-1', level: 'warning', message: 'Command blocked' } },
+      },
+      {
+        ok: true,
+        value: { kind: 'event', event: { type: 'notify', id: 'n-2', level: 'info', message: 'Command blocked' } },
+      },
+    ])
+    expect(notify({}).ok).toBe(false)
+    expect(parseOmoLine(line({ type: 'compaction_progress', reason: 'manual', delta: '## 1. User' }))).toEqual({
+      ok: true,
+      value: { kind: 'ignored', type: 'compaction_progress' },
+    })
+  })
+
+  test('reads a compaction start and its end with the tokens before it or its failure, keyed by the request id', () => {
+    const start = parseOmoLine(line({ type: 'compaction_start', reason: 'threshold', requestId: 'c1' }))
+    const done = parseOmoLine(
+      line({
+        type: 'compaction_end',
+        reason: 'threshold',
+        requestId: 'c1',
+        result: { summary: '## 1. User Requests', tokensBefore: 84278, estimatedTokensAfter: 25627 },
+        aborted: false,
+        willRetry: false,
+      }),
+    )
+    const failed = parseOmoLine(
+      line({
+        type: 'compaction_end',
+        reason: 'manual',
+        requestId: 'c2',
+        aborted: false,
+        willRetry: false,
+        errorMessage: 'Compaction failed: There is nothing older to summarize yet',
+      }),
+    )
+    expect([start, done, failed]).toEqual([
+      { ok: true, value: { kind: 'event', event: { type: 'compaction_start', requestId: 'c1', manual: false } } },
+      {
+        ok: true,
+        value: {
+          kind: 'event',
+          event: { type: 'compaction_end', requestId: 'c1', manual: false, tokensBefore: 84278 },
+        },
+      },
+      {
+        ok: true,
+        value: {
+          kind: 'event',
+          event: {
+            type: 'compaction_end',
+            requestId: 'c2',
+            manual: true,
+            errorMessage: 'Compaction failed: There is nothing older to summarize yet',
+          },
+        },
+      },
+    ])
+    expect(parseOmoLine(line({ type: 'compaction_end', reason: 'manual', aborted: false })).ok).toBe(false)
+  })
+
   test('reads dialogs as ui requests and ignores fire-and-forget extension ui methods', () => {
     const dialog = parseOmoLine(
       line({ type: 'extension_ui_request', id: 'ui-1', method: 'confirm', title: 'Delete?', message: 'notes.txt' }),

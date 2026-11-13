@@ -343,6 +343,17 @@ describe('OmoSession', () => {
     expect([whileSubtaskMayRun, opened.session.canStopRuntime()]).toEqual([false, true])
   })
 
+  test('shows what OmO notifies after the first prompt, but not the notices it gives while starting', async () => {
+    const opened = await fakeOmo({ FAKE_NOTIFY_AT_START: "Non-recommended model 'gemini-3.1-pro-preview'" }).open({})
+    opened.session.prompt(prompt('m1', 'notify'))
+    await until(() => opened.events.some((event) => event.type === 'session.turn' && event.state === 'completed'))
+    expect(
+      opened.events.flatMap((event) =>
+        event.type === 'timeline.item' && event.item.type === 'notification' ? [event.item] : [],
+      ),
+    ).toEqual([{ type: 'notification', id: 'notify:n-1', level: 'warning', message: 'Command blocked by user' }])
+  })
+
   test('says OmO was stopped by a signal, without the unrelated stderr it printed when it started', async () => {
     const omo = fakeOmo({ FAKE_STDERR_AT_START: 'model profile "daily" has no available model' })
     const opened = await omo.open({})
@@ -429,6 +440,9 @@ const fs = require('node:fs')
 const args = JSON.parse(process.env.FAKE_ARGS)
 if (process.env.FAKE_STDERR_AT_START) process.stderr.write(process.env.FAKE_STDERR_AT_START + '\\n')
 const write = (record) => process.stdout.write(JSON.stringify(record) + '\\n')
+if (process.env.FAKE_NOTIFY_AT_START) {
+  write({ type: 'extension_ui_request', id: 'n-start', method: 'notify', message: process.env.FAKE_NOTIFY_AT_START, notifyType: 'warning' })
+}
 const respond = (command, success, data, error) =>
   write({ type: 'response', id: command.id, command: command.type, success, data, error })
 const models = [
@@ -501,6 +515,10 @@ const handlers = {
     respond(command, true)
     if (command.streamingBehavior) return settle('stop')
     write({ type: 'agent_start' })
+    if (command.message === 'notify') {
+      write({ type: 'extension_ui_request', id: 'n-1', method: 'notify', message: 'Command blocked by user', notifyType: 'warning' })
+      return settle('stop')
+    }
     if (command.message !== 'ask') return
     write({ type: 'extension_ui_request', id: 'ui-1', method: 'select', title: 'Pick one', options: ['A', 'B'] })
     write({ type: 'extension_ui_request', id: 'ui-2', method: 'confirm', title: 'Sure?', message: 'x', timeout: 30 })

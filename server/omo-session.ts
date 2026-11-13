@@ -200,6 +200,7 @@ export async function openOmoSession(
   let timeline: TimelineState = {
     sessionId,
     extensionPath: launch.extensionPath,
+    prompted: false,
     nextMessageSeq: 1,
     runningTools: new Map(),
   }
