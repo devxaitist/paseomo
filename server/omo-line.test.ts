@@ -15,13 +15,14 @@ describe('parseOmoLine', () => {
     })
   })
 
-  test('takes the stop reason and error of the last assistant message when a run ends', () => {
+  test('takes the stop reason and error of the last assistant message when a run ends, unwrapping a provider error', () => {
+    const errorMessage = JSON.stringify({ error: { code: 429, message: 'rate limited' } })
     const ended = parseOmoLine(
       line({
         type: 'agent_end',
         messages: [
           { role: 'user', content: 'hi' },
-          { role: 'assistant', content: [], stopReason: 'error', errorMessage: '429 rate limited' },
+          { role: 'assistant', content: [], stopReason: 'error', errorMessage },
         ],
         willRetry: false,
       }),

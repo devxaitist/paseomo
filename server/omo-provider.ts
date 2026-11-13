@@ -56,6 +56,11 @@ export function connectOmoProvider(
     persist: boolean,
   ): Promise<Result<OmoLaunch, string>> => {
     if (!request.launch) return { ok: false, error: 'Paseo did not pass the command that starts OmO' }
+    const missing = await fs.stat(cwd).then(
+      () => false,
+      (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
+    )
+    if (missing) return { ok: false, error: `The working folder does not exist: ${cwd}` }
     const extension = await writeOmoExtension(fs, join(tmpdir(), 'paseomo'), omoExtensionSource)
     if (!extension.ok) return { ok: false, error: `Could not write the OmO extension: ${extension.error.message}` }
     return {

@@ -343,6 +343,22 @@ describe('OmoSession', () => {
     expect([whileSubtaskMayRun, opened.session.canStopRuntime()]).toEqual([false, true])
   })
 
+  test('says OmO was stopped by a signal, without the unrelated stderr it printed when it started', async () => {
+    const omo = fakeOmo({ FAKE_STDERR_AT_START: 'model profile "daily" has no available model' })
+    const opened = await omo.open({})
+    opened.session.prompt(prompt('m1', 'ask'))
+    await until(() => opened.events.some((event) => event.type === 'session.permission'))
+    omo.kill('SIGKILL')
+    await until(() => opened.events.some((event) => event.type === 'session.runtime_failed'))
+    expect(
+      opened.events.flatMap((event) =>
+        event.type === 'session.runtime_failed' || (event.type === 'session.turn' && event.state === 'failed')
+          ? [event.error?.message]
+          : [],
+      ),
+    ).toEqual(['OmO was stopped by SIGKILL', 'OmO was stopped by SIGKILL'])
+  })
+
   test('reports OmO exiting on its own as a runtime failure, but not a close it was asked for', async () => {
     const crashed = await fakeOmo().open({})
     crashed.session.prompt(prompt('m1', 'crash'))
@@ -411,6 +427,7 @@ const launch = { command: 'omo', args: [], env: {}, cwd: tmpdir(), extensionPath
 const fakeOmoScript = `
 const fs = require('node:fs')
 const args = JSON.parse(process.env.FAKE_ARGS)
+if (process.env.FAKE_STDERR_AT_START) process.stderr.write(process.env.FAKE_STDERR_AT_START + '\\n')
 const write = (record) => process.stdout.write(JSON.stringify(record) + '\\n')
 const respond = (command, success, data, error) =>
   write({ type: 'response', id: command.id, command: command.type, success, data, error })
@@ -530,6 +547,7 @@ function fakeOmo(extraEnv: Record<string, string> = {}) {
     args: () => launchedArgs,
     env: () => launchedEnv,
     exitCode: () => child?.exitCode,
+    kill: (signal: NodeJS.Signals) => child?.kill(signal),
     received: (): Record<string, unknown>[] =>
       readFileSync(received, 'utf8')
         .split('\n')

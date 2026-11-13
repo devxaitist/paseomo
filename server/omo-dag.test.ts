@@ -46,7 +46,7 @@ describe('parseDagRun', () => {
             route: { kind: 'category', category: 'quick' },
             attempt: 1,
             completedAt: '2026-11-11T02:00:02.000Z',
-            failure: 'Category "quick" has no usable model',
+            failure: '403 Request rejected for this model.',
           },
           {
             id: 'c',
@@ -112,8 +112,8 @@ const runFile = {
       attempt: 1,
       completedAt: '2026-11-11T02:00:02.000Z',
       error: {
-        code: 'plan_unresolved',
-        message: 'Category "quick" has no usable model',
+        code: 'task_error',
+        message: JSON.stringify({ error: { code: 403, message: 'Request rejected for this model.' } }),
         nodeId: 'b',
         at: '2026-11-11T02:00:02.000Z',
       },

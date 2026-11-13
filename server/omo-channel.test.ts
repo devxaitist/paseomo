@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import type { JsonObject } from './json'
 import {
   connectOmoHost,
+  describeOmoClose,
   launchOmo,
   mcpServersEnvName,
   type OmoChannel,
@@ -107,6 +108,16 @@ describe('launchOmo', () => {
     const refused = await launchOmo(spawn, { ...launch, command: notExecutable }, undefined, {})
     expect(missing).toEqual({ ok: false, error: { kind: 'not_found', command: join(scratch, 'missing') } })
     expect(refused).toEqual({ ok: false, error: { kind: 'not_executable', command: notExecutable } })
+  })
+})
+
+describe('describeOmoClose', () => {
+  test('names the signal that stopped OmO without stderr, and adds stderr only to a failing exit code', () => {
+    expect([
+      describeOmoClose({ kind: 'killed', signal: 'SIGKILL' }),
+      describeOmoClose({ kind: 'exited', code: 0, stderrTail: 'model profile has no available model' }),
+      describeOmoClose({ kind: 'exited', code: 3, stderrTail: 'boom' }),
+    ]).toEqual(['OmO was stopped by SIGKILL', 'OmO exited', 'OmO exited with code 3: boom'])
   })
 })
 

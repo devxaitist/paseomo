@@ -1,13 +1,20 @@
 import type { ParseError, Result } from '../shared/result'
 import { asJsonObject, parseJsonText } from './json'
 
-export function parseOmoAgentDir(answer: { stdout: string; exitCode: number }): Result<string, ParseError> {
+export function parseOmoAgentDir(answer: {
+  stdout: string
+  stderr: string
+  exitCode: number
+}): Result<string, ParseError> {
   const parsed = parseJsonText(answer.stdout.trim())
   const record = parsed.ok ? asJsonObject(parsed.value) : undefined
   if (record?.version !== 1) {
+    const lastStderrLine = answer.stderr.trim().split('\n').at(-1)
     return {
       ok: false,
-      error: { reason: `OmO config agent-dir gave no version 1 answer (exit code ${answer.exitCode})` },
+      error: {
+        reason: `OmO config agent-dir gave no version 1 answer (exit code ${answer.exitCode})${lastStderrLine ? `: ${lastStderrLine}` : ''}`,
+      },
     }
   }
   if (record.ok === false) {

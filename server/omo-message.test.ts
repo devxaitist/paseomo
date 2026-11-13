@@ -3,7 +3,7 @@ import type { JsonValue } from '@getpaseo/protocol/agent-types'
 import { parseOmoMessage } from './omo-message'
 
 describe('parseOmoMessage', () => {
-  test('keeps text, thinking and tool calls of an assistant message in order and drops unknown blocks', () => {
+  test('keeps text, thinking and tool calls of an assistant message in order, drops unknown blocks and unwraps its provider error', () => {
     expect(parseOmoMessage(assistantMessage)).toEqual({
       ok: true,
       value: {
@@ -39,7 +39,7 @@ const assistantMessage: JsonValue = {
     { type: 'image', data: 'AAAA', mimeType: 'image/png' },
   ],
   stopReason: 'error',
-  errorMessage: 'rate limited',
+  errorMessage: JSON.stringify({ error: { message: 'rate limited' } }),
 }
 
 const toolResultMessage: JsonValue = {

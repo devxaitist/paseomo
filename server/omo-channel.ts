@@ -22,7 +22,10 @@ export type ConnectError =
   | { kind: 'host_identity_unproven' }
   | { kind: 'unsafe_key_record'; reason: string }
   | OmoReadError
-export type OmoChannelClose = { kind: 'exited'; code: number | null; stderrTail?: string } | { kind: 'disconnected' }
+export type OmoChannelClose =
+  | { kind: 'exited'; code: number | null; stderrTail?: string }
+  | { kind: 'killed'; signal: NodeJS.Signals }
+  | { kind: 'disconnected' }
 export type OmoChannelInput =
   | { kind: 'event'; sessionId?: string; event: OmoEvent }
   | { kind: 'ignored'; type: string }
@@ -87,7 +90,8 @@ export function launchOmo(
     stderr = (stderr + chunk).slice(-stderrTailLength)
   })
   const closed = new Promise<OmoChannelClose>((resolve) => {
-    child.once('close', (code: number | null) => {
+    child.once('close', (code: number | null, signal: NodeJS.Signals | null) => {
+      if (signal !== null) return resolve({ kind: 'killed', signal })
       const stderrTail = stderr.trim()
       resolve({ kind: 'exited', code, ...(stderrTail ? { stderrTail } : {}) })
     })
@@ -135,6 +139,18 @@ export function replyToOmoUi(channel: OmoChannel, reply: OmoUiReply): Result<voi
     .with({ kind: 'cancelled' }, (): JsonObject => ({ cancelled: true }))
     .exhaustive()
   return channel.send(JSON.stringify({ type: 'extension_ui_response', id: reply.requestId, ...answer }))
+}
+
+export function describeOmoClose(close: OmoChannelClose): string {
+  return match(close)
+    .with({ kind: 'killed' }, ({ signal }) => `OmO was stopped by ${signal}`)
+    .with({ kind: 'exited', code: 0 }, () => 'OmO exited')
+    .with(
+      { kind: 'exited' },
+      ({ code, stderrTail }) => `OmO exited with code ${String(code)}${stderrTail ? `: ${stderrTail}` : ''}`,
+    )
+    .with({ kind: 'disconnected' }, () => 'OmO disconnected')
+    .exhaustive()
 }
 
 export async function readOmoAnswer<T>(
