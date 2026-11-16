@@ -139,7 +139,31 @@ describe('OmoSession', () => {
     ])
   })
 
-  test('refuses a prompt with attachments without sending it to OmO', async () => {
+  test('sends images with the prompt text and steers an image-only prompt while a turn runs', async () => {
+    const omo = fakeOmo()
+    const opened = await omo.open({})
+    opened.session.prompt({
+      clientMessageId: 'm1',
+      delivery: 'auto',
+      input: { type: 'message', content: [{ type: 'text', text: 'look' }, image] },
+    })
+    await until(() => opened.events.some((event) => event.type === 'session.turn'))
+    opened.session.prompt({ clientMessageId: 'm2', delivery: 'auto', input: { type: 'message', content: [image] } })
+    await until(() => opened.events.some((event) => event.type === 'session.turn' && event.state === 'completed'))
+    await opened.session.close()
+    expect(omo.received().filter((command) => command.type === 'prompt')).toEqual([
+      { type: 'prompt', message: 'look', images: [image] },
+      { type: 'prompt', message: '', images: [image], streamingBehavior: 'steer' },
+    ])
+    expect(opened.turnEvents()).toEqual([
+      ['session.prompt_result', 'm1', 'turn'],
+      ['session.turn', 'started'],
+      ['session.prompt_result', 'm2', 'steer'],
+      ['session.turn', 'completed'],
+    ])
+  })
+
+  test('refuses a prompt with a non-image attachment without sending it to OmO', async () => {
     const omo = fakeOmo()
     const opened = await omo.open({})
     opened.session.prompt({
@@ -626,6 +650,8 @@ function command(clientMessageId: string, name: string, args: string) {
     input: { type: 'command' as const, name, arguments: args },
   }
 }
+
+const image = { type: 'image' as const, data: 'iVBORw0KGgo=', mimeType: 'image/png' }
 
 function prompt(clientMessageId: string, text: string) {
   return {

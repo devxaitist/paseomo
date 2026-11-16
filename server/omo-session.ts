@@ -58,6 +58,7 @@ export type ConfigureError =
 export const omoCapabilities = [
   'prompt.message',
   'prompt.command',
+  'prompt.image',
   'prompt.steer',
   'session.can_stop_runtime',
   'session.configure',
@@ -284,26 +285,46 @@ export async function openOmoSession(
     value: {
       prompt: (prompt) => {
         const { clientMessageId } = prompt
-        const text = match(prompt.input)
+        const outgoing = match(prompt.input)
           .with({ type: 'message' }, ({ content }) => {
             const texts = content.flatMap((part) => (part.type === 'text' ? [part.text] : []))
-            return texts.length === 0 || texts.length !== content.length ? undefined : texts.join('\n\n')
+            const images = content.flatMap((part) =>
+              part.type === 'image' ? [{ type: 'image', data: part.data, mimeType: part.mimeType }] : [],
+            )
+            return content.length === 0 || texts.length + images.length !== content.length
+              ? undefined
+              : { text: texts.join('\n\n'), images }
           })
-          .with({ type: 'command' }, ({ name, arguments: args }) => (args === '' ? `/${name}` : `/${name} ${args}`))
+          .with({ type: 'command' }, ({ name, arguments: args }) => ({
+            text: args === '' ? `/${name}` : `/${name} ${args}`,
+            images: [],
+          }))
           .exhaustive()
-        if (text === undefined) {
+        if (outgoing === undefined) {
           emit({
             type: 'session.prompt_result',
             sessionId,
             clientMessageId,
-            result: { type: 'failed', error: { message: 'OmO takes text prompts only. Remove the attachments.' } },
+            result: {
+              type: 'failed',
+              error: { message: 'OmO takes text and images only. Remove the other attachments.' },
+            },
           })
           return
         }
+        const { text, images } = outgoing
         const steering = turn.kind === 'running'
         apply({ kind: 'prompt_sent', clientMessageId, text })
         void channel
-          .request({ type: 'prompt', message: text, ...(steering ? { streamingBehavior: 'steer' } : {}) }, undefined)
+          .request(
+            {
+              type: 'prompt',
+              message: text,
+              ...(images.length > 0 ? { images } : {}),
+              ...(steering ? { streamingBehavior: 'steer' } : {}),
+            },
+            undefined,
+          )
           .then((sent) => {
             if (!sent.ok) return apply({ kind: 'prompt_failed', clientMessageId, error: sent.error })
             if (asJsonObject(sent.value)?.disposition === 'handled') apply({ kind: 'prompt_handled', clientMessageId })
