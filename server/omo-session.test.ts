@@ -163,7 +163,7 @@ describe('OmoSession', () => {
     ])
   })
 
-  test('refuses a prompt with a non-image attachment without sending it to OmO', async () => {
+  test('sends attachments to OmO as text after the typed text and shows only the typed text as the user message', async () => {
     const omo = fakeOmo()
     const opened = await omo.open({})
     opened.session.prompt({
@@ -173,17 +173,36 @@ describe('OmoSession', () => {
         type: 'message',
         content: [
           { type: 'text', text: 'review this' },
-          { type: 'uploaded_file', id: 'f1', fileName: 'a.txt', mimeType: 'text/plain', size: 1, path: '/tmp/a.txt' },
+          image,
+          {
+            type: 'uploaded_file',
+            id: 'f1',
+            fileName: 'notes.txt',
+            mimeType: 'text/plain',
+            size: 12,
+            path: '/uploads/notes.txt',
+          },
+          { type: 'text', mimeType: 'text/plain', title: 'Build log', text: 'disk full' },
         ],
       },
     })
+    await until(() => opened.events.some((event) => event.type === 'session.turn'))
     await opened.session.close()
-    expect(opened.events.at(-1)).toMatchObject({
-      type: 'session.prompt_result',
-      clientMessageId: 'm1',
-      result: { type: 'failed' },
-    })
-    expect(omo.received().filter((command) => command.type === 'prompt')).toEqual([])
+    expect(omo.received().filter((command) => command.type === 'prompt')).toEqual([
+      {
+        type: 'prompt',
+        message:
+          'review this\n\nUploaded file: notes.txt\nPath: /uploads/notes.txt\nMIME: text/plain\nSize: 12 bytes\n\ndisk full',
+        images: [image],
+      },
+    ])
+    expect(opened.events.filter((event) => event.type === 'timeline.item')).toMatchObject([
+      { item: { type: 'user_message', text: 'review this', clientMessageId: 'm1' } },
+    ])
+    expect(opened.turnEvents()).toEqual([
+      ['session.prompt_result', 'm1', 'turn'],
+      ['session.turn', 'started'],
+    ])
   })
 
   test('stops a running turn as canceled when interrupted', async () => {
