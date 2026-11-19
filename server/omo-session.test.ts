@@ -375,10 +375,10 @@ describe('OmoSession', () => {
       { ok: true },
     ])
     expect(sentMessages(omo)).toEqual(['first', 'ulw second', 'third'])
-    expect(configs().map((reported) => reported.controls?.map((control) => control.key))).toEqual([
-      ['ultrawork'],
-      ['ultrawork'],
-      ['ultrawork'],
+    expect(configs().map((reported) => reported.controls?.map((control) => `${control.key}:${control.icon}`))).toEqual([
+      ['ultrawork:ZapOff'],
+      ['ultrawork:Zap'],
+      ['ultrawork:ZapOff'],
     ])
     expect(configs().map((reported) => reported.providerOptions)).toEqual([
       { ultrawork: false },
