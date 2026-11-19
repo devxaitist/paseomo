@@ -332,22 +332,27 @@ describe('OmoSession', () => {
     const opened = await omo.open({ config: { ...config, providerOptions: { ultrawork: true } } })
     opened.session.prompt(prompt('m1', 'fix the login bug'))
     await until(() => opened.events.some((event) => event.type === 'session.turn'))
-    opened.session.prompt(command('m2', 'fix-tests', 'now'))
-    opened.session.prompt(prompt('m3', '/unknown-command run'))
-    opened.session.prompt(prompt('m4', '$debugging the crash'))
-    await until(() => sentMessages(omo).length === 4)
+    opened.session.prompt(prompt('m2', 'and add a test'))
+    opened.session.prompt(command('m3', 'fix-tests', 'now'))
+    opened.session.prompt(prompt('m4', '/unknown-command run'))
+    opened.session.prompt(prompt('m5', '$debugging the crash'))
+    await until(() => sentMessages(omo).length === 5)
     await opened.session.close()
     expect(sentMessages(omo)).toEqual([
       'ulw fix the login bug',
+      'ulw and add a test',
       '/fix-tests now',
       '/unknown-command run',
       '$debugging the crash',
     ])
+    expect(omo.received().find((received) => received.message === 'ulw and add a test')).toMatchObject({
+      streamingBehavior: 'steer',
+    })
     expect(
       opened.events.flatMap((event) =>
         event.type === 'timeline.item' && event.item.type === 'user_message' ? [event.item.text] : [],
       ),
-    ).toEqual(['fix the login bug', '/fix-tests now', '/unknown-command run', '$debugging the crash'])
+    ).toEqual(['fix the login bug', 'and add a test', '/fix-tests now', '/unknown-command run', '$debugging the crash'])
   })
 
   test('turns Ultrawork on and off through configure, reports the toggle and its value, and refuses an unknown option without changing anything', async () => {
@@ -370,7 +375,11 @@ describe('OmoSession', () => {
       { ok: true },
     ])
     expect(sentMessages(omo)).toEqual(['first', 'ulw second', 'third'])
-    expect(configs()[0]).toMatchObject({ controls: [{ type: 'toggle', key: 'ultrawork' }] })
+    expect(configs().map((reported) => reported.controls?.map((control) => control.key))).toEqual([
+      ['ultrawork'],
+      ['ultrawork'],
+      ['ultrawork'],
+    ])
     expect(configs().map((reported) => reported.providerOptions)).toEqual([
       { ultrawork: false },
       { ultrawork: true },
