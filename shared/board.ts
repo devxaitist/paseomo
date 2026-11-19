@@ -1,4 +1,4 @@
-import { defineRpc } from '@getpaseo/plugin'
+import { defineSubscription } from '@getpaseo/plugin'
 import { z } from 'zod'
 
 export type TaskLiveness = z.infer<typeof taskLivenessSchema>
@@ -10,15 +10,15 @@ export type BoardRunSummary = z.infer<typeof boardRunSummarySchema>
 export type BoardList = z.infer<typeof boardListSchema>
 export type BoardRun = z.infer<typeof boardRunSchema>
 
-export const boardRunsRpc = defineRpc({
+export const boardRunsSubscription = defineSubscription({
   name: 'board.runs',
   input: z.object({ directory: z.string() }),
-  output: z.lazy(() => boardListSchema),
+  event: z.lazy(() => boardListSchema),
 })
-export const boardRunRpc = defineRpc({
+export const boardRunSubscription = defineSubscription({
   name: 'board.run',
   input: z.object({ directory: z.string(), runId: z.string().regex(/^[\w.-]+$/) }),
-  output: z.lazy(() => boardRunSchema),
+  event: z.lazy(() => boardRunSchema),
 })
 
 const taskLivenessSchema = z.enum(['alive', 'orphaned', 'unknown'])

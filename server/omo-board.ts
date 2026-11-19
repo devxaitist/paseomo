@@ -2,6 +2,7 @@ import type * as fsPromises from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import type { execCommand } from '@getpaseo/plugin/server'
 import type { ProviderLaunch } from '@getpaseo/plugin/server/provider'
+import { match } from 'ts-pattern'
 import type { BoardList, BoardRun, BoardRunSummary, DagRun, TaskLiveness } from '../shared/board'
 import type { ParseError, Result } from '../shared/result'
 import { parseJsonText } from './json'
@@ -23,6 +24,7 @@ export type BoardFs = Pick<typeof fsPromises, 'realpath' | 'readdir' | 'stat' | 
 export type OmoBoard = {
   runs(directory: string): Promise<BoardList>
   run(directory: string, runId: string): Promise<BoardRun>
+  runsFolder(directory: string): Promise<Result<string, string>>
 }
 
 export function createOmoBoard(
@@ -231,7 +233,24 @@ export function createOmoBoard(
         truncatedOutputNodeIds,
       }
     },
+    runsFolder: async (directory) => {
+      const located = await locate(directory)
+      if (!located.ok) return located
+      return { ok: true, value: join(located.value.projectDir, 'senpi-task', 'dag', 'runs') }
+    },
   }
+}
+
+export function canStillChange(answer: BoardRun): boolean {
+  return match(answer)
+    .with({ kind: 'run' }, ({ run }) =>
+      match(run.status)
+        .with('pending', 'running', 'paused', () => true)
+        .with('completed', 'failed', 'cancelled', () => false)
+        .exhaustive(),
+    )
+    .with({ kind: 'missing' }, { kind: 'unreadable' }, { kind: 'unavailable' }, () => true)
+    .exhaustive()
 }
 
 const agentDirTimeoutMs = 10_000

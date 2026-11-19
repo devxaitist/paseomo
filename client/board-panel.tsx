@@ -1,50 +1,35 @@
 import type { PluginWorkspacePanelProps } from '@getpaseo/plugin/client'
-import { useRpc, useTabState, useWorkspace } from '@getpaseo/plugin/client'
+import { useSubscription, useTabState, useWorkspace } from '@getpaseo/plugin/client'
 import { useEffect, useMemo, useState } from 'react'
 import { Pressable, ScrollView, Text, View } from 'react-native'
 import { match } from 'ts-pattern'
 import { z } from 'zod'
 import type { BoardList, BoardRun, DagNodeState, DagRunStatus } from '../shared/board'
-import { boardRunRpc, boardRunsRpc } from '../shared/board'
+import { boardRunSubscription, boardRunsSubscription } from '../shared/board'
 import type { Result } from '../shared/result'
 import type { BoardView, NodeCard, NodeDetail, RpcState } from './board-view'
-import { applyRpcAnswer, canStillChange, toBoardView } from './board-view'
+import { applyRpcAnswer, toBoardView } from './board-view'
 
 export function BoardPanel(props: PluginWorkspacePanelProps) {
   const directory = useWorkspace(props.workspaceId, (workspace) => workspace.directory)
-  const listRuns = useRpc(boardRunsRpc)
-  const readRun = useRpc(boardRunRpc)
   const [selection, setSelection] = useTabState(props.tab, selectionSchema, {})
   const [list, setList] = useState<RpcState<BoardList>>({ kind: 'loading' })
   const [runResult, setRunResult] = useState<{ runId: string; run: RpcState<BoardRun> }>()
+  const [listAttempt, setListAttempt] = useState(0)
+  const [runAttempt, setRunAttempt] = useState(0)
+  const [now, setNow] = useState(() => new Date())
   const { runId, nodeId } = selection
   useEffect(() => {
-    if (directory === null) return
-    return poll(
-      () => listRuns({ directory }),
-      (answer) => setList((previous) => applyRpcAnswer(previous, answer)),
-      () => true,
-    )
-  }, [directory, listRuns])
-  useEffect(() => {
-    if (directory === null || runId === undefined) return
-    return poll(
-      () => readRun({ directory, runId }),
-      (answer) =>
-        setRunResult((previous) => ({
-          runId,
-          run: applyRpcAnswer(previous?.runId === runId ? previous.run : { kind: 'loading' }, answer),
-        })),
-      canStillChange,
-    )
-  }, [directory, runId, readRun])
+    const timer = setInterval(() => setNow(new Date()), redrawMs)
+    return () => clearInterval(timer)
+  }, [])
   const view = toBoardView(
     directory,
     list,
     runId === undefined
       ? undefined
       : { runId, run: runResult?.runId === runId ? runResult.run : { kind: 'loading' }, nodeId },
-    new Date(),
+    now,
   )
   useEffect(() => {
     if (view.kind === 'run_missing') setSelection({})
@@ -56,6 +41,28 @@ export function BoardPanel(props: PluginWorkspacePanelProps) {
   const backWhenSelected = runId === undefined ? undefined : clearSelection
   return (
     <View style={styles.screen}>
+      {directory === null ? null : (
+        <RunsFeed
+          key={listAttempt}
+          directory={directory}
+          onAnswer={(answer) => setList((previous) => applyRpcAnswer(previous, answer))}
+          onRetry={() => setListAttempt((attempt) => attempt + 1)}
+        />
+      )}
+      {directory === null || runId === undefined ? null : (
+        <RunFeed
+          key={`${runId}:${runAttempt}`}
+          directory={directory}
+          runId={runId}
+          onAnswer={(answer) =>
+            setRunResult((previous) => ({
+              runId,
+              run: applyRpcAnswer(previous?.runId === runId ? previous.run : { kind: 'loading' }, answer),
+            }))
+          }
+          onRetry={() => setRunAttempt((attempt) => attempt + 1)}
+        />
+      )}
       {'refreshFailure' in view && view.refreshFailure !== undefined ? (
         <Text style={styles.refreshWarning}>{`Could not refresh: ${view.refreshFailure}`}</Text>
       ) : null}
@@ -274,32 +281,44 @@ function Notice({
   )
 }
 
-function poll<T>(
-  call: () => Promise<T>,
-  report: (answer: Result<T, string>) => void,
-  keepPolling: (value: T) => boolean,
-): () => void {
-  let active = true
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const tick = () => {
-    call().then(
-      (value) => {
-        if (!active) return
-        report({ ok: true, value })
-        if (keepPolling(value)) timer = setTimeout(tick, pollIntervalMs)
-      },
-      (error: unknown) => {
-        if (!active) return
-        report({ ok: false, error: error instanceof Error ? error.message : String(error) })
-        timer = setTimeout(tick, pollIntervalMs)
-      },
-    )
-  }
-  tick()
-  return () => {
-    active = false
-    clearTimeout(timer)
-  }
+function RunsFeed({
+  directory,
+  onAnswer,
+  onRetry,
+}: {
+  directory: string
+  onAnswer: (answer: Result<BoardList, string>) => void
+  onRetry: () => void
+}) {
+  const state = useSubscription(boardRunsSubscription, { directory }, (list) => onAnswer({ ok: true, value: list }))
+  useEffect(() => {
+    if (state.status !== 'error') return
+    onAnswer({ ok: false, error: state.error.message })
+    const timer = setTimeout(onRetry, retryMs)
+    return () => clearTimeout(timer)
+  }, [state])
+  return null
+}
+
+function RunFeed({
+  directory,
+  runId,
+  onAnswer,
+  onRetry,
+}: {
+  directory: string
+  runId: string
+  onAnswer: (answer: Result<BoardRun, string>) => void
+  onRetry: () => void
+}) {
+  const state = useSubscription(boardRunSubscription, { directory, runId }, (run) => onAnswer({ ok: true, value: run }))
+  useEffect(() => {
+    if (state.status !== 'error') return
+    onAnswer({ ok: false, error: state.error.message })
+    const timer = setTimeout(onRetry, retryMs)
+    return () => clearTimeout(timer)
+  }, [state])
+  return null
 }
 
 function stateColor(colors: Colors, state: DagRunStatus | DagNodeState): string {
@@ -373,7 +392,8 @@ function boardStyles(theme: PluginWorkspacePanelProps['theme'], compact: boolean
   } as const
 }
 
-const pollIntervalMs = 2000
+const redrawMs = 2000
+const retryMs = 2000
 const selectionSchema = z.object({ runId: z.string().optional(), nodeId: z.string().optional() })
 
 type Colors = PluginWorkspacePanelProps['theme']['colors']

@@ -63,18 +63,6 @@ export function applyRpcAnswer<T>(previous: RpcState<T>, answer: Result<T, strin
     .exhaustive()
 }
 
-export function canStillChange(answer: BoardRun): boolean {
-  return match(answer)
-    .with({ kind: 'run' }, ({ run }) =>
-      match(run.status)
-        .with('pending', 'running', 'paused', () => true)
-        .with('completed', 'failed', 'cancelled', () => false)
-        .exhaustive(),
-    )
-    .with({ kind: 'missing' }, { kind: 'unreadable' }, { kind: 'unavailable' }, () => true)
-    .exhaustive()
-}
-
 export function toBoardView(
   directory: string | null,
   list: RpcState<BoardList>,

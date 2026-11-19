@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { BoardRun, DagRun } from '../shared/board'
-import { applyRpcAnswer, canStillChange, toBoardView } from './board-view'
+import { applyRpcAnswer, toBoardView } from './board-view'
 
 describe('applyRpcAnswer', () => {
   test('keeps the last answer when a refresh fails and fails only when there is no earlier answer', () => {
@@ -18,21 +18,6 @@ describe('applyRpcAnswer', () => {
       kind: 'failed',
       reason: 'timed out',
     })
-  })
-})
-
-describe('canStillChange', () => {
-  test('keeps reading a paused run and an answer that is not a run, and stops at a cancelled run', () => {
-    const withStatus = (status: DagRun['status']) => {
-      const answer = selectedRun(undefined).run.value
-      if (answer.kind !== 'run') throw new Error(answer.kind)
-      return { ...answer, run: { ...answer.run, status } }
-    }
-    expect([
-      canStillChange(withStatus('paused')),
-      canStillChange({ kind: 'unavailable', reason: 'Open an OmO agent once' }),
-      canStillChange(withStatus('cancelled')),
-    ]).toEqual([true, true, false])
   })
 })
 

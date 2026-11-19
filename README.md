@@ -16,7 +16,7 @@ paseomo runs [OmO](https://github.com/code-yeongyu/oh-my-openagent) (the `omo` C
 
 ## Requirements
 
-- Paseo 0.15.3 or later
+- Paseo 0.16.0 or later
 - OmO 5.1.68 or later
 
 ## Development
