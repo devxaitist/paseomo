@@ -28,6 +28,7 @@ import {
 } from './omo-channel'
 import { parseOmoCommands } from './omo-commands'
 import { parseOmoModels, parseProviderModelId, toProviderModels } from './omo-models'
+import { defaultOmoOptions, type OmoOptions, omoOptionControls, parseOmoOptions } from './omo-options'
 import { omoProjectDir } from './omo-paths'
 import { parseOmoProtocolInfo } from './omo-protocol-info'
 import { failRunningToolCalls, parseOmoSessionFile, toTimelineItems } from './omo-session-file'
@@ -54,6 +55,7 @@ export type OpenSessionError = LaunchError | { kind: 'persistence_unreadable'; r
 export type ConfigureError =
   | { kind: 'unsupported'; field: 'mode' | 'settings' | 'model' | 'thinkingOption' }
   | { kind: 'model_unreadable'; reason: string }
+  | { kind: 'options_unreadable'; reason: string }
   | OmoReadError
 
 export const omoCapabilities = [
@@ -112,6 +114,12 @@ export async function openOmoSession(
       .exhaustive()
   }
 
+  const givenOptions = parseOmoOptions(config.providerOptions ?? {})
+  if (!givenOptions.ok) {
+    warnings.push(`Ultrawork is off because the OmO options could not be read: ${givenOptions.error.reason}`)
+  }
+  let options: OmoOptions = givenOptions.ok ? { ...defaultOmoOptions, ...givenOptions.value } : defaultOmoOptions
+
   const since = new Date().toISOString()
   const launched = await launchOmo(spawn, launch, sessionRef, mcpServers)
   if (!launched.ok) return { ok: false, error: launched.error }
@@ -142,7 +150,7 @@ export async function openOmoSession(
     }
   }
 
-  const opened = await readConfig(channel)
+  const opened = await readConfig(channel, options)
   if (!opened.ok) {
     await channel.close()
     return { ok: false, error: opened.error }
@@ -287,16 +295,19 @@ export async function openOmoSession(
       prompt: (prompt) => {
         const { clientMessageId } = prompt
         const { text, shown, images } = match(prompt.input)
-          .with({ type: 'message' }, ({ content }) => ({
-            text: content.flatMap((part) => (part.type === 'image' ? [] : [toPromptText(part)])).join('\n\n'),
-            shown: content
-              .flatMap((part) => (part.type === 'text' && !('mimeType' in part) ? [part.text] : []))
-              .join('\n')
-              .trim(),
-            images: content.flatMap((part) =>
-              part.type === 'image' ? [{ type: 'image', data: part.data, mimeType: part.mimeType }] : [],
-            ),
-          }))
+          .with({ type: 'message' }, ({ content }) => {
+            const text = content.flatMap((part) => (part.type === 'image' ? [] : [toPromptText(part)])).join('\n\n')
+            return {
+              text: options.ultrawork && !text.startsWith('/') && !text.startsWith('$') ? `ulw ${text}` : text,
+              shown: content
+                .flatMap((part) => (part.type === 'text' && !('mimeType' in part) ? [part.text] : []))
+                .join('\n')
+                .trim(),
+              images: content.flatMap((part) =>
+                part.type === 'image' ? [{ type: 'image', data: part.data, mimeType: part.mimeType }] : [],
+              ),
+            }
+          })
           .with({ type: 'command' }, ({ name, arguments: args }) => {
             const text = args === '' ? `/${name}` : `/${name} ${args}`
             return { text, shown: text, images: [] }
@@ -336,6 +347,11 @@ export async function openOmoSession(
                   ? 'thinkingOption'
                   : undefined
         if (unsupported) return { ok: false, error: { kind: 'unsupported', field: unsupported } }
+        const changedOptions =
+          changes.providerOptions === undefined ? undefined : parseOmoOptions(changes.providerOptions)
+        if (changedOptions && !changedOptions.ok) {
+          return { ok: false, error: { kind: 'options_unreadable', reason: changedOptions.error.reason } }
+        }
         const model = typeof changes.model === 'string' ? parseProviderModelId(changes.model) : undefined
         if (model && !model.ok) return { ok: false, error: { kind: 'model_unreadable', reason: model.error.reason } }
         const commands: OmoCommand[] = [
@@ -346,7 +362,7 @@ export async function openOmoSession(
             ? [{ type: 'set_thinking_level', level: changes.thinkingOption, scope: 'turn' }]
             : []),
         ]
-        if (commands.length === 0) return { ok: true, value: undefined }
+        if (commands.length === 0 && changedOptions === undefined) return { ok: true, value: undefined }
         let failure: OmoReadError | undefined
         for (const command of commands) {
           const answer = await channel.request(command, requestDeadlineMs)
@@ -354,8 +370,12 @@ export async function openOmoSession(
           failure = { kind: 'request_failed', command: command.type, error: answer.error }
           break
         }
-        const configured = await readConfig(channel)
-        if (configured.ok) emit({ type: 'session.config', sessionId, config: configured.value.config })
+        const nextOptions = failure === undefined && changedOptions ? { ...options, ...changedOptions.value } : options
+        const configured = await readConfig(channel, nextOptions)
+        if (configured.ok) {
+          options = nextOptions
+          emit({ type: 'session.config', sessionId, config: configured.value.config })
+        }
         if (failure) return { ok: false, error: failure }
         return configured.ok ? { ok: true, value: undefined } : { ok: false, error: configured.error }
       },
@@ -377,6 +397,7 @@ const requestDeadlineMs = 60_000
 
 async function readConfig(
   channel: OmoChannel,
+  options: OmoOptions,
 ): Promise<Result<{ state: OmoState; config: ProviderConfigState }, OmoReadError>> {
   const models = await readOmoAnswer(channel, { type: 'get_available_models' }, parseOmoModels, requestDeadlineMs)
   if (!models.ok) return models
@@ -395,7 +416,8 @@ async function readConfig(
         models: providerModels,
         modes: [],
         thinkingOptions: providerModels.find((candidate) => candidate.id === model)?.thinkingOptions ?? [],
-        settings: [],
+        controls: omoOptionControls,
+        providerOptions: options,
       },
     },
   }
