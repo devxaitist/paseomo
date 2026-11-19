@@ -327,6 +327,72 @@ describe('OmoSession', () => {
     expect(opened.events.at(-1)).toMatchObject({ type: 'session.config', config: { model: 'openai/gpt-9' } })
   })
 
+  test('starts every message with ulw while Ultrawork is on, but not a command or a text that starts with / or $', async () => {
+    const omo = fakeOmo()
+    const opened = await omo.open({ config: { ...config, providerOptions: { ultrawork: true } } })
+    opened.session.prompt(prompt('m1', 'fix the login bug'))
+    await until(() => opened.events.some((event) => event.type === 'session.turn'))
+    opened.session.prompt(command('m2', 'fix-tests', 'now'))
+    opened.session.prompt(prompt('m3', '/unknown-command run'))
+    opened.session.prompt(prompt('m4', '$debugging the crash'))
+    await until(() => sentMessages(omo).length === 4)
+    await opened.session.close()
+    expect(sentMessages(omo)).toEqual([
+      'ulw fix the login bug',
+      '/fix-tests now',
+      '/unknown-command run',
+      '$debugging the crash',
+    ])
+    expect(
+      opened.events.flatMap((event) =>
+        event.type === 'timeline.item' && event.item.type === 'user_message' ? [event.item.text] : [],
+      ),
+    ).toEqual(['fix the login bug', '/fix-tests now', '/unknown-command run', '$debugging the crash'])
+  })
+
+  test('turns Ultrawork on and off through configure, reports the toggle and its value, and refuses an unknown option without changing anything', async () => {
+    const omo = fakeOmo()
+    const opened = await omo.open({})
+    const configs = () => opened.events.flatMap((event) => (event.type === 'session.config' ? [event.config] : []))
+    const refused = await opened.session.configure({ providerOptions: { ultrawork: true, fast: true } })
+    opened.session.prompt(prompt('m1', 'first'))
+    await until(() => sentMessages(omo).length === 1)
+    const switchedOn = await opened.session.configure({ providerOptions: { ultrawork: true } })
+    opened.session.prompt(prompt('m2', 'second'))
+    await until(() => sentMessages(omo).length === 2)
+    const switchedOff = await opened.session.configure({ providerOptions: { ultrawork: null } })
+    opened.session.prompt(prompt('m3', 'third'))
+    await until(() => sentMessages(omo).length === 3)
+    await opened.session.close()
+    expect([refused, switchedOn, switchedOff]).toMatchObject([
+      { ok: false, error: { kind: 'options_unreadable' } },
+      { ok: true },
+      { ok: true },
+    ])
+    expect(sentMessages(omo)).toEqual(['first', 'ulw second', 'third'])
+    expect(configs()[0]).toMatchObject({ controls: [{ type: 'toggle', key: 'ultrawork' }] })
+    expect(configs().map((reported) => reported.providerOptions)).toEqual([
+      { ultrawork: false },
+      { ultrawork: true },
+      { ultrawork: false },
+    ])
+  })
+
+  test('opens with Ultrawork off and a warning when the options it was given cannot be read', async () => {
+    const omo = fakeOmo()
+    const opened = await omo.open({ config: { ...config, providerOptions: { ultrawork: 'yes' } } })
+    opened.session.prompt(prompt('m1', 'hello'))
+    await until(() => sentMessages(omo).length === 1)
+    await opened.session.close()
+    expect(sentMessages(omo)).toEqual(['hello'])
+    expect(opened.events).toContainEqual(
+      expect.objectContaining({
+        type: 'session.notice',
+        notice: expect.objectContaining({ severity: 'warning', title: expect.stringContaining('Ultrawork') }),
+      }),
+    )
+  })
+
   test('follows the subtasks OmO reports for this session and ignores those of another session', async () => {
     const omo = fakeOmo()
     const opened = await omo.open({})
@@ -684,6 +750,13 @@ function prompt(clientMessageId: string, text: string) {
     delivery: 'auto' as const,
     input: { type: 'message' as const, content: [{ type: 'text' as const, text }] },
   }
+}
+
+function sentMessages(omo: ReturnType<typeof fakeOmo>): unknown[] {
+  return omo
+    .received()
+    .filter((received) => received.type === 'prompt')
+    .map((received) => received.message)
 }
 
 async function until(condition: () => boolean) {

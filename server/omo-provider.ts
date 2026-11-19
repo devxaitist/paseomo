@@ -243,6 +243,7 @@ function describeError(error: OpenSessionError | ConfigureError | OmoRequestErro
     .with({ kind: 'response_unreadable' }, ({ command, reason }) => `Could not read the ${command} answer: ${reason}`)
     .with({ kind: 'unsupported' }, ({ field }) => `OmO cannot change ${field} from Paseo`)
     .with({ kind: 'model_unreadable' }, ({ reason }) => reason)
+    .with({ kind: 'options_unreadable' }, ({ reason }) => `Could not change the OmO options: ${reason}`)
     .with({ kind: 'closed' }, () => 'OmO closed')
     .with({ kind: 'failed' }, ({ reason }) => reason)
     .exhaustive()
