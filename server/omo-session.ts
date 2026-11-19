@@ -28,7 +28,7 @@ import {
 } from './omo-channel'
 import { parseOmoCommands } from './omo-commands'
 import { parseOmoModels, parseProviderModelId, toProviderModels } from './omo-models'
-import { defaultOmoOptions, type OmoOptions, omoOptionControls, parseOmoOptions } from './omo-options'
+import { defaultOmoOptions, type OmoOptions, parseOmoOptions, toOmoOptionControls } from './omo-options'
 import { omoProjectDir } from './omo-paths'
 import { parseOmoProtocolInfo } from './omo-protocol-info'
 import { failRunningToolCalls, parseOmoSessionFile, toTimelineItems } from './omo-session-file'
@@ -416,7 +416,7 @@ async function readConfig(
         models: providerModels,
         modes: [],
         thinkingOptions: providerModels.find((candidate) => candidate.id === model)?.thinkingOptions ?? [],
-        controls: omoOptionControls,
+        controls: toOmoOptionControls(options),
         providerOptions: options,
       },
     },

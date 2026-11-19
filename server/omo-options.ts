@@ -5,16 +5,18 @@ export type OmoOptions = { ultrawork: boolean }
 
 export const defaultOmoOptions: OmoOptions = { ultrawork: false }
 
-export const omoOptionControls: readonly ProviderOptionControl[] = [
-  {
-    type: 'toggle',
-    key: 'ultrawork',
-    label: 'Ultrawork',
-    description: 'Start every message with ulw so OmO works on it in ultrawork mode',
-    icon: 'zap',
-    defaultValue: false,
-  },
-]
+export function toOmoOptionControls(options: OmoOptions): readonly ProviderOptionControl[] {
+  return [
+    {
+      type: 'toggle',
+      key: 'ultrawork',
+      label: 'Ultrawork',
+      description: 'Start every message with ulw so OmO works on it in ultrawork mode',
+      icon: options.ultrawork ? 'Zap' : 'ZapOff',
+      defaultValue: false,
+    },
+  ]
+}
 
 export function parseOmoOptions(options: Readonly<Record<string, unknown>>): Result<Partial<OmoOptions>, ParseError> {
   const parsed: Partial<OmoOptions> = {}
