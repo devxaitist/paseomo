@@ -37,6 +37,7 @@ import { type OmoState, parseOmoState } from './omo-state'
 import { type SubagentFs, watchOmoSubagents } from './omo-subagents'
 import type { ParentState } from './omo-task'
 import { applyToPendingUi, type PendingUiState } from './pending-ui'
+import { toPromptText } from './prompt-text'
 import type { SessionInput } from './session-input'
 import { applyToTimeline, type TimelineState } from './timeline'
 import { applyToTurn, type TurnState } from './turn'
@@ -285,36 +286,24 @@ export async function openOmoSession(
     value: {
       prompt: (prompt) => {
         const { clientMessageId } = prompt
-        const outgoing = match(prompt.input)
-          .with({ type: 'message' }, ({ content }) => {
-            const texts = content.flatMap((part) => (part.type === 'text' ? [part.text] : []))
-            const images = content.flatMap((part) =>
+        const { text, shown, images } = match(prompt.input)
+          .with({ type: 'message' }, ({ content }) => ({
+            text: content.flatMap((part) => (part.type === 'image' ? [] : [toPromptText(part)])).join('\n\n'),
+            shown: content
+              .flatMap((part) => (part.type === 'text' && !('mimeType' in part) ? [part.text] : []))
+              .join('\n')
+              .trim(),
+            images: content.flatMap((part) =>
               part.type === 'image' ? [{ type: 'image', data: part.data, mimeType: part.mimeType }] : [],
-            )
-            return content.length === 0 || texts.length + images.length !== content.length
-              ? undefined
-              : { text: texts.join('\n\n'), images }
-          })
-          .with({ type: 'command' }, ({ name, arguments: args }) => ({
-            text: args === '' ? `/${name}` : `/${name} ${args}`,
-            images: [],
+            ),
           }))
-          .exhaustive()
-        if (outgoing === undefined) {
-          emit({
-            type: 'session.prompt_result',
-            sessionId,
-            clientMessageId,
-            result: {
-              type: 'failed',
-              error: { message: 'OmO takes text and images only. Remove the other attachments.' },
-            },
+          .with({ type: 'command' }, ({ name, arguments: args }) => {
+            const text = args === '' ? `/${name}` : `/${name} ${args}`
+            return { text, shown: text, images: [] }
           })
-          return
-        }
-        const { text, images } = outgoing
+          .exhaustive()
         const steering = turn.kind === 'running'
-        apply({ kind: 'prompt_sent', clientMessageId, text })
+        apply({ kind: 'prompt_sent', clientMessageId, text: shown })
         void channel
           .request(
             {
