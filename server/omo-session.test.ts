@@ -172,6 +172,7 @@ describe('OmoSession', () => {
       input: {
         type: 'message',
         content: [
+          { type: 'text', mimeType: 'text/plain', contextKind: 'chat_history', text: 'Earlier: the build failed.' },
           { type: 'text', text: 'review this' },
           image,
           {
@@ -192,7 +193,7 @@ describe('OmoSession', () => {
       {
         type: 'prompt',
         message:
-          'review this\n\nUploaded file: notes.txt\nPath: /uploads/notes.txt\nMIME: text/plain\nSize: 12 bytes\n\ndisk full',
+          'Earlier: the build failed.\n\nreview this\n\nUploaded file: notes.txt\nPath: /uploads/notes.txt\nMIME: text/plain\nSize: 12 bytes\n\ndisk full',
         images: [image],
       },
     ])
@@ -269,6 +270,11 @@ describe('OmoSession', () => {
       { type: 'prompt', message: '/fix-tests now' },
       { type: 'prompt', message: '/skill:debugging', streamingBehavior: 'steer' },
     ])
+    expect(
+      opened.events.flatMap((event) =>
+        event.type === 'timeline.item' && event.item.type === 'user_message' ? [event.item.text] : [],
+      ),
+    ).toEqual(['/fix-tests now', '/skill:debugging'])
   })
 
   test('opens without a command list when OmO cannot list its commands', async () => {
