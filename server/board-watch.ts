@@ -70,7 +70,7 @@ export function watchBoard<T>(
       }
     }
     const attach = async (): Promise<boolean> => {
-      if (watcher !== undefined || attaching) return false
+      if (watcher !== undefined) return false
       attaching = true
       try {
         const located = await folder()
@@ -91,6 +91,7 @@ export function watchBoard<T>(
       }
     }
     const timer = setInterval(async () => {
+      if (attaching) return
       const attached = await attach()
       if (attached || watcher === undefined || (last !== undefined && next(last.value) === 'recheck')) await refresh()
     }, recheckMs)

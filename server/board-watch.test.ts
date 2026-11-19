@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { Result } from '../shared/result'
 import { type WatchFolder, watchBoard, watchFolder } from './board-watch'
 
 describe('watchBoard', () => {
@@ -99,25 +100,33 @@ describe('watchBoard', () => {
     expect(folder.watchers).toHaveLength(1)
   })
 
-  test('attaches one watcher while finding the folder takes longer than the recheck interval', async () => {
+  test('neither reads nor attaches a second watcher while the first folder lookup runs past the recheck interval', async () => {
     const folder = fakeFolder()
+    let finishLookup: ((located: Result<string, string>) => void) | undefined
+    const lookup = new Promise<Result<string, string>>((resolve) => {
+      finishLookup = resolve
+    })
+    const watchersAtRead: number[] = []
     const subscriber = new AbortController()
     const watching = watchBoard(
       folder.watch,
+      () => lookup,
       async () => {
-        await Bun.sleep(2100)
-        return { ok: true, value: '/runs' }
+        watchersAtRead.push(folder.watchers.length)
+        return 'runs'
       },
-      async () => 'runs',
       async () => {},
       subscriber.signal,
       () => 'watch',
     )
-    await Bun.sleep(4400)
+    await Bun.sleep(2200)
+    finishLookup?.({ ok: true, value: '/runs' })
+    await until(() => watchersAtRead.length === 1)
     subscriber.abort()
     await watching
+    expect(watchersAtRead).toEqual([1])
     expect(folder.watchers).toHaveLength(1)
-  }, 8000)
+  })
 
   test('reads again every two seconds while it should recheck and ends when the value is done', async () => {
     const folder = fakeFolder()
