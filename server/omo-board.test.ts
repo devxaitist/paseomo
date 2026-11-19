@@ -4,8 +4,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { createServer, Socket } from 'node:net'
 import { join } from 'node:path'
 import type { ProviderLaunch } from '@getpaseo/plugin/server/provider'
-import { boardRunRpc, boardRunsRpc } from '../shared/board'
-import { createOmoBoard } from './omo-board'
+import { boardRunSubscription, boardRunsSubscription } from '../shared/board'
+import { canStillChange, createOmoBoard } from './omo-board'
 import { omoProjectDir, shardSocketPath } from './omo-paths'
 import type { ParentState } from './omo-task'
 
@@ -19,7 +19,7 @@ describe('createOmoBoard runs', () => {
     board.setLaunch(launch)
     const listed = await board.board.runs(setup.workspace)
     const empty = await board.board.runs(setup.otherWorkspace)
-    expect(boardRunsRpc.output.parse(listed)).toEqual(listed)
+    expect(boardRunsSubscription.event.parse(listed)).toEqual(listed)
     expect(listed).toEqual({
       kind: 'runs',
       runs: [
@@ -128,7 +128,7 @@ describe('createOmoBoard run', () => {
     board.parents.set('parent-1', { kind: 'live', since: '2026-11-11T01:00:00.000Z', agentId: 'agent-7' })
     const shown = await board.board.run(setup.workspace, 'dag_1')
     host.close()
-    expect(boardRunRpc.output.parse(shown)).toEqual(shown)
+    expect(boardRunSubscription.event.parse(shown)).toEqual(shown)
     if (shown.kind !== 'run') throw new Error(shown.kind)
     expect(shown.nodeLiveness).toEqual({ in_parent: 'alive', in_shard: 'alive', no_record: 'unknown' })
     expect(shown.parentAgentId).toBe('agent-7')
@@ -158,6 +158,33 @@ describe('createOmoBoard run', () => {
       runId: 'dag_broken',
       reason: expect.stringContaining('schemaVersion'),
     })
+  })
+})
+
+describe('createOmoBoard runsFolder', () => {
+  test('gives the runs folder of the OmO project for a working folder, and the reason before an OmO agent opened', async () => {
+    const setup = folders()
+    const board = boardFor(setup)
+    const withoutLaunch = await board.board.runsFolder(setup.workspace)
+    board.setLaunch(launch)
+    expect(withoutLaunch).toEqual({ ok: false, error: expect.stringContaining('Open an OmO agent') })
+    expect(await board.board.runsFolder(setup.workspace)).toEqual({ ok: true, value: runsDir(setup) })
+  })
+})
+
+describe('canStillChange', () => {
+  test('keeps a paused run and an answer that is not a run, and stops at a cancelled run', async () => {
+    const setup = folders()
+    writeRun(setup, { ...run('dag_paused'), status: 'paused' })
+    writeRun(setup, { ...run('dag_cancelled'), status: 'cancelled' })
+    const board = boardFor(setup)
+    const unavailable = await board.board.run(setup.workspace, 'dag_paused')
+    board.setLaunch(launch)
+    expect([
+      canStillChange(await board.board.run(setup.workspace, 'dag_paused')),
+      canStillChange(unavailable),
+      canStillChange(await board.board.run(setup.workspace, 'dag_cancelled')),
+    ]).toEqual([true, true, false])
   })
 })
 

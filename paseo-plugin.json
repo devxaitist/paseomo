@@ -3,6 +3,6 @@
   "name": "paseomo",
   "media": [],
   "requirements": {
-    "paseo": ">=0.15.3"
+    "paseo": ">=0.16.0"
   }
 }
