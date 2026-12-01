@@ -18,8 +18,25 @@ paseomo runs [OmO](https://github.com/code-yeongyu/oh-my-openagent) (the `omo` C
 
 ## Requirements
 
-- Paseo 0.16.0 or later
-- OmO 5.1.68 or later
+- Paseo 0.16.0 or later, with **Enable plugins** turned on under **Settings → Plugins**.
+- OmO 5.1.68 or later on the machine that runs the Paseo daemon, signed in to the model providers you want OmO to use. `omo --version` should work in a terminal there.
+- npm on the daemon's command path. Paseo runs `npm ci --omit=dev --ignore-scripts` to install paseomo's one runtime dependency, `ts-pattern`.
+
+## Install
+
+```sh
+paseo plugin add git:devxaitist/paseomo
+```
+
+Or paste `git:devxaitist/paseomo` into **Settings → Plugins → Plugin source** and select **Install plugin**.
+
+Installing a plugin means trusting its code: the server code runs on the daemon host with your user's access, and the client code runs inside Paseo. After the install, `paseo plugin ls` shows `paseomo` as `running`, and `paseo provider ls` lists `omo`.
+
+To update, run `paseo plugin update paseomo`.
+
+## Where your data goes
+
+paseomo starts `omo` on the daemon host and gives it your prompts, images and attachments. OmO sends them, with tool results, to the model providers you configured in OmO. paseomo talks to OmO only through the `omo` process and OmO's local sockets, and makes no network requests of its own. To show subtasks and the board, it reads OmO's session and workflow files on the daemon host.
 
 ## Development
 
