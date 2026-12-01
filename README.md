@@ -14,6 +14,7 @@ paseomo runs [OmO](https://github.com/code-yeongyu/oh-my-openagent) (the `omo` C
 - Show the subtasks OmO delegates as subagents under the parent conversation.
 - Let OmO use [Paseo's tools](https://paseo.sh/docs/mcp) for agents, workspaces and terminals, once Paseo tools are turned on for agents (`daemon.mcp.injectIntoAgents`, off by default).
 - Show OmO workflow runs wave by wave on a board in each workspace, including past runs.
+- Ask OmO for its model list only when Paseo has no cached list or the `omo` executable changes, not on Paseo's 30-minute refresh timer. After you change OmO's models, refresh the list in Paseo's provider settings.
 
 ## Requirements
 
