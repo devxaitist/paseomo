@@ -17,6 +17,7 @@ export default function contribute(server: PluginServerContext) {
     label: 'OmO',
     description: 'OmO Native from oh-my-openagent',
     command: ['omo'],
+    catalogRefresh: 'on_demand',
     connect: async (request) => {
       latestLaunch = request.launch ?? latestLaunch
       return connectOmoProvider(spawnProcess, createConnection, fsPromises, parents, request)
