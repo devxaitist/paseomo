@@ -210,6 +210,7 @@ export function connectOmoProvider(
         { type: 'session.unarchive' },
         ({ type, requestId }) => fail(requestId, `paseomo does not support ${type}`),
       )
+      .with({ type: 'request.cancel' }, () => undefined)
       .exhaustive()
   }
 
