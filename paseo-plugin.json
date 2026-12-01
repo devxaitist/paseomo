@@ -1,7 +1,9 @@
 {
   "id": "paseomo",
   "name": "paseomo",
+  "description": "Adds OmO Native as an agent provider and shows OmO workflow runs on a board",
   "media": [],
+  "build": [["npm", "ci", "--omit=dev", "--ignore-scripts"]],
   "requirements": {
     "paseo": ">=0.16.0"
   }

@@ -22,6 +22,7 @@ paseomo is a Paseo plugin that adds OmO Native (the `omo` CLI from oh-my-openage
 
 - `index.server.ts` and `server/` run in the Paseo daemon. `index.client.tsx` and `client/` run in the Paseo app. `shared/` is compiled into both. Do not import across these boundaries; Paseo refuses to build such a plugin.
 - Paseo supplies `@getpaseo/plugin`, React, React Native and zod at runtime. Keep them in `devDependencies`. Put other runtime libraries in `dependencies`.
+- A Paseo that installs paseomo from Git runs `npm ci --omit=dev --ignore-scripts` (the `build` command in `paseo-plugin.json`), which fails when `package-lock.json` disagrees with `package.json`. After you change dependencies, update both lockfiles: `bun install` and `npm install --package-lock-only --ignore-scripts`.
 
 ## Function signatures
 
