@@ -45,6 +45,8 @@ bun install
 bun run ci
 ```
 
+`bun run check:real-omo -- --model openai/gpt-6.2-sol` checks every feature above against a real OmO in a temporary Paseo daemon. See [AGENTS.md](AGENTS.md#verification) for what it needs.
+
 ## License
 
 [MIT](LICENSE)
