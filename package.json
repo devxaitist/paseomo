@@ -27,12 +27,14 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test --pass-with-no-tests",
     "generate": "bun scripts/generate-omo-extension-source.ts && oxfmt server/omo-extension-source.ts",
+    "check:real-omo": "bun scripts/check-real-omo.ts",
     "ci": "bun run lint && bun run typecheck && bun run test && bun run format:check"
   },
   "dependencies": {
     "ts-pattern": "^5.9.0"
   },
   "devDependencies": {
+    "@getpaseo/client": "0.18.2",
     "@getpaseo/plugin": "0.18.2",
     "@getpaseo/protocol": "0.18.2",
     "@tanstack/react-query": "^5.90.11",
