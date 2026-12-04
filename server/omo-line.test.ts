@@ -31,9 +31,29 @@ describe('parseOmoLine', () => {
       ok: true,
       value: {
         kind: 'event',
-        event: { type: 'agent_end', stopReason: 'error', errorMessage: '429 rate limited', willRetry: false },
+        event: {
+          type: 'agent_end',
+          stopReason: 'error',
+          errorMessage: '429 rate limited',
+          policyRefusal: false,
+          willRetry: false,
+        },
       },
     })
+  })
+
+  test('tells a run the provider refused under its usage policy apart from other failures', () => {
+    const ended = (category: string) =>
+      parseOmoLine(
+        line({
+          type: 'agent_end',
+          messages: [{ role: 'assistant', content: [], stopReason: 'error', errorMessage: 'refused' }],
+          willRetry: false,
+          failure: { category, reason: 'r', action: 'a' },
+        }),
+      )
+    expect(ended('policy_refusal')).toMatchObject({ ok: true, value: { event: { policyRefusal: true } } })
+    expect(ended('rate_limit')).toMatchObject({ ok: true, value: { event: { policyRefusal: false } } })
   })
 
   test('turns a text delta into a message delta and ignores other stream events', () => {

@@ -154,6 +154,18 @@ export function describeOmoClose(close: OmoChannelClose): string {
     .exhaustive()
 }
 
+export function describeOmoError(error: LaunchError | OmoReadError | OmoRequestError): string {
+  return match(error)
+    .with({ kind: 'not_found' }, ({ command }) => `OmO was not found: ${command}`)
+    .with({ kind: 'not_executable' }, ({ command }) => `OmO is not executable: ${command}`)
+    .with({ kind: 'spawn_failed' }, ({ command, message }) => `Could not start OmO (${command}): ${message}`)
+    .with({ kind: 'request_failed' }, ({ command, error }) => `${command}: ${describeOmoError(error)}`)
+    .with({ kind: 'response_unreadable' }, ({ command, reason }) => `Could not read the ${command} answer: ${reason}`)
+    .with({ kind: 'closed' }, () => 'OmO closed')
+    .with({ kind: 'failed' }, ({ reason }) => reason)
+    .exhaustive()
+}
+
 export async function readOmoAnswer<T>(
   channel: OmoChannel,
   command: OmoCommand,

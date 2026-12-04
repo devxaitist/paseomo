@@ -51,6 +51,13 @@ export function applyToPendingUi(
       events: [...requests.keys()].map(resolved),
       replies: [],
     }))
-    .with({ kind: 'prompt_sent' }, { kind: 'prompt_failed' }, { kind: 'prompt_handled' }, () => unchanged)
+    .with(
+      { kind: 'prompt_sent' },
+      { kind: 'prompt_failed' },
+      { kind: 'prompt_handled' },
+      { kind: 'relaunched' },
+      { kind: 'relaunch_failed' },
+      () => unchanged,
+    )
     .exhaustive()
 }

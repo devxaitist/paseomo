@@ -9,7 +9,13 @@ import { type OmoUiRequest, parseOmoUiRequest } from './omo-ui'
 export type OmoQuestionOutcome = 'answered' | 'comment-submitted' | 'timed_out' | 'cancelled'
 export type OmoEvent =
   | { type: 'agent_start' }
-  | { type: 'agent_end'; stopReason: 'stop' | 'error' | 'aborted' | 'other'; errorMessage?: string; willRetry: boolean }
+  | {
+      type: 'agent_end'
+      stopReason: 'stop' | 'error' | 'aborted' | 'other'
+      errorMessage?: string
+      policyRefusal: boolean
+      willRetry: boolean
+    }
   | { type: 'agent_settled' }
   | { type: 'message_start'; role: string }
   | { type: 'message_delta'; contentIndex: number; delta: { kind: 'text' | 'thinking'; text: string } }
@@ -78,7 +84,11 @@ function parseEvent(type: string, record: JsonObject): Result<OmoEvent | undefin
           : 'other'
     const errorMessage =
       typeof last?.errorMessage === 'string' ? { errorMessage: extractOmoErrorMessage(last.errorMessage) } : {}
-    return { ok: true, value: { type, stopReason, ...errorMessage, willRetry: record.willRetry === true } }
+    const policyRefusal = asJsonObject(record.failure)?.category === 'policy_refusal'
+    return {
+      ok: true,
+      value: { type, stopReason, ...errorMessage, policyRefusal, willRetry: record.willRetry === true },
+    }
   }
   if (type === 'message_start') {
     return { ok: true, value: { type, role: String(asJsonObject(record.message)?.role ?? '') } }

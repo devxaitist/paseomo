@@ -229,6 +229,8 @@ export function applyToTimeline(
       { kind: 'prompt_handled' },
       { kind: 'ui_answered' },
       { kind: 'ui_timed_out' },
+      { kind: 'relaunched' },
+      { kind: 'relaunch_failed' },
       () => unchanged,
     )
     .exhaustive()

@@ -1,5 +1,5 @@
 import type { ProviderPermissionResponse } from '@getpaseo/plugin/server/provider'
-import type { OmoChannelClose, OmoRequestError } from './omo-channel'
+import type { LaunchError, OmoChannelClose, OmoReadError, OmoRequestError } from './omo-channel'
 import type { OmoEvent } from './omo-line'
 
 export type SessionInput =
@@ -10,3 +10,5 @@ export type SessionInput =
   | { kind: 'ui_answered'; requestId: string; response: ProviderPermissionResponse }
   | { kind: 'ui_timed_out'; requestId: string }
   | { kind: 'channel_closed'; close: OmoChannelClose }
+  | { kind: 'relaunched' }
+  | { kind: 'relaunch_failed'; clientMessageId: string; error: LaunchError | OmoReadError }

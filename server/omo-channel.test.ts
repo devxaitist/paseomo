@@ -10,6 +10,7 @@ import type { JsonObject } from './json'
 import {
   connectOmoHost,
   describeOmoClose,
+  describeOmoError,
   launchOmo,
   mcpServersEnvName,
   type OmoChannel,
@@ -119,6 +120,15 @@ describe('describeOmoClose', () => {
       describeOmoClose({ kind: 'exited', code: 0, stderrTail: 'model profile has no available model' }),
       describeOmoClose({ kind: 'exited', code: 3, stderrTail: 'boom' }),
     ]).toEqual(['OmO was stopped by SIGKILL', 'OmO exited', 'OmO exited with code 3: boom'])
+  })
+})
+
+describe('describeOmoError', () => {
+  test('names the command whose answer failed with the reason inside it, and the command OmO could not start from', () => {
+    expect([
+      describeOmoError({ kind: 'request_failed', command: 'get_state', error: { kind: 'failed', reason: 'timeout' } }),
+      describeOmoError({ kind: 'not_found', command: '/usr/local/bin/omo' }),
+    ]).toEqual(['get_state: timeout', 'OmO was not found: /usr/local/bin/omo'])
   })
 })
 

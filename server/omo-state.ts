@@ -8,6 +8,7 @@ export type OmoState = {
   sessionFile: string | null
   model: OmoModelRef | null
   thinkingLevel: string
+  activity: 'busy' | 'idle' | 'unreported'
 }
 
 export function parseOmoState(data: JsonValue): Result<OmoState, ParseError> {
@@ -21,13 +22,15 @@ export function parseOmoState(data: JsonValue): Result<OmoState, ParseError> {
   }
   if (typeof thinkingLevel !== 'string')
     return { ok: false, error: { reason: 'get_state answer has no thinkingLevel' } }
-  if (state.model === null) return { ok: true, value: { sessionId, sessionFile, model: null, thinkingLevel } }
+  const busy = asJsonObject(state.activity)?.busy
+  const activity: OmoState['activity'] = busy === true ? 'busy' : busy === false ? 'idle' : 'unreported'
+  if (state.model === null) return { ok: true, value: { sessionId, sessionFile, model: null, thinkingLevel, activity } }
   const model = asJsonObject(state.model)
   if (typeof model?.provider !== 'string' || typeof model.id !== 'string') {
     return { ok: false, error: { reason: 'get_state answer has a model without provider and id' } }
   }
   return {
     ok: true,
-    value: { sessionId, sessionFile, model: { provider: model.provider, id: model.id }, thinkingLevel },
+    value: { sessionId, sessionFile, model: { provider: model.provider, id: model.id }, thinkingLevel, activity },
   }
 }
