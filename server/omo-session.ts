@@ -293,27 +293,27 @@ export async function openOmoSession(
     queued = next.catch((error: unknown) => console.warn(`paseomo: ${String(error)}`))
     return next
   }
+  let relaunchFailure: LaunchError | OmoReadError | undefined
   const relaunch = async (sessionPath: string): Promise<Result<void, LaunchError | OmoReadError>> => {
     retired.add(channel)
     if (!exited) await channel.close()
-    const gone = () => {
+    const gone = (error: LaunchError | OmoReadError): Result<void, LaunchError | OmoReadError> => {
       exited = true
+      relaunchFailure = error
       parents.set(omoSessionId, { kind: 'closed', ...(agentId ? { agentId } : {}) })
+      return { ok: false, error }
     }
     const relaunchedSince = new Date().toISOString()
     const next = await launchOmo(spawn, launch, { sessionPath }, mcpServers)
-    if (!next.ok) {
-      gone()
-      return next
-    }
+    if (!next.ok) return gone(next.error)
     const reopened = await readConfig(next.value, options)
     if (!reopened.ok) {
       await next.value.close()
-      gone()
-      return reopened
+      return gone(reopened.error)
     }
     channel = next.value
     exited = false
+    relaunchFailure = undefined
     follow(channel)
     parents.set(omoSessionId, { kind: 'live', since: relaunchedSince, ...(agentId ? { agentId } : {}) })
     if (!closing) emit({ type: 'session.config', sessionId, config: reopened.value.config })
@@ -380,6 +380,7 @@ export async function openOmoSession(
               apply({ kind: 'relaunched' })
             }
           }
+          if (relaunchFailure) return apply({ kind: 'relaunch_failed', clientMessageId, error: relaunchFailure })
           void channel
             .request(
               {
@@ -450,12 +451,12 @@ export async function openOmoSession(
           return configured.ok ? { ok: true, value: undefined } : { ok: false, error: configured.error }
         }),
       canStopRuntime: async () => {
+        const quiet = () =>
+          turn.kind === 'idle' && pendingUi.requests.size === 0 && !(subagents?.mayHaveLiveTasks() ?? false)
         if (exited) return true
-        if (turn.kind !== 'idle' || pendingUi.requests.size > 0 || (subagents?.mayHaveLiveTasks() ?? false)) {
-          return false
-        }
+        if (!quiet()) return false
         const state = await readOmoAnswer(channel, { type: 'get_state' }, parseOmoState, activityDeadlineMs)
-        return state.ok && state.value.activity !== 'busy'
+        return exited || (state.ok && state.value.activity !== 'busy' && quiet())
       },
       close: async () => {
         closing = true
