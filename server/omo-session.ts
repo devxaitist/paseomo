@@ -14,6 +14,7 @@ import { asJsonObject } from './json'
 import {
   type ConnectSocket,
   describeOmoClose,
+  describeOmoError,
   type LaunchError,
   launchOmo,
   type OmoChannel,
@@ -48,7 +49,7 @@ export type OmoSession = {
   answer(permissionId: string, response: ProviderPermissionResponse): void
   interrupt(): Promise<Result<void, OmoRequestError>>
   configure(changes: ProviderConfigChanges): Promise<Result<void, ConfigureError>>
-  canStopRuntime(): boolean
+  canStopRuntime(): Promise<boolean>
   close(): Promise<void>
 }
 export type OpenSessionError = LaunchError | { kind: 'persistence_unreadable'; reason: string } | OmoReadError
@@ -123,7 +124,7 @@ export async function openOmoSession(
   const since = new Date().toISOString()
   const launched = await launchOmo(spawn, launch, sessionRef, mcpServers)
   if (!launched.ok) return { ok: false, error: launched.error }
-  const channel = launched.value
+  let channel = launched.value
 
   if (config.model !== undefined) {
     const model = parseProviderModelId(config.model)
@@ -135,7 +136,7 @@ export async function openOmoSession(
       : undefined
     if (!model.ok) warnings.push(`Kept the current model: ${model.error.reason}`)
     else if (switched && !switched.ok) {
-      warnings.push(`OmO kept its current model instead of ${config.model}: ${describeRequestError(switched.error)}`)
+      warnings.push(`OmO kept its current model instead of ${config.model}: ${describeOmoError(switched.error)}`)
     }
   }
   if (config.thinkingOption !== undefined) {
@@ -145,7 +146,7 @@ export async function openOmoSession(
     )
     if (!switched.ok) {
       warnings.push(
-        `OmO kept its thinking level instead of ${config.thinkingOption}: ${describeRequestError(switched.error)}`,
+        `OmO kept its thinking level instead of ${config.thinkingOption}: ${describeOmoError(switched.error)}`,
       )
     }
   }
@@ -161,6 +162,7 @@ export async function openOmoSession(
     return { ok: false, error: info.error }
   }
   const { sessionFile, sessionId: omoSessionId } = opened.value.state
+  const resumablePath = config.persist ? sessionFile : null
   const agentId = config.env.PASEO_AGENT_ID
   parents.set(omoSessionId, { kind: 'live', since, ...(agentId ? { agentId } : {}) })
   emit({
@@ -207,7 +209,12 @@ export async function openOmoSession(
           emit,
         )
 
-  let turn: TurnState = { kind: 'idle', sessionId, nextTurnSeq: 1 }
+  let turn: TurnState = {
+    kind: 'idle',
+    sessionId,
+    nextTurnSeq: 1,
+    relaunch: resumablePath === null ? 'unavailable' : 'not_needed',
+  }
   let timeline: TimelineState = {
     sessionId,
     extensionPath: launch.extensionPath,
@@ -247,35 +254,73 @@ export async function openOmoSession(
     if (endedTurnId !== undefined && input.kind !== 'channel_closed') void reportUsage(endedTurnId)
   }
 
-  void (async () => {
-    for await (const input of channel.inputs) {
-      match(input)
-        .with({ kind: 'event' }, ({ event }) => {
-          apply({ kind: 'omo_event', event })
-          if (event.type === 'task_update' && event.parentSessionId === omoSessionId) subagents?.update(event.tasks)
-          if (event.type !== 'ui_request' || event.request.timeoutMs === undefined) return
-          const requestId = event.request.id
-          const timer = setTimeout(() => {
-            timers.delete(timer)
-            apply({ kind: 'ui_timed_out', requestId })
-          }, event.request.timeoutMs)
-          timers.add(timer)
-        })
-        .with({ kind: 'ignored' }, () => {})
-        .with({ kind: 'unreadable' }, ({ reason }) => console.warn(`paseomo: skipped an OmO line: ${reason}`))
-        .with({ kind: 'closed' }, ({ close }) => {
-          timers.forEach(clearTimeout)
-          timers.clear()
-          exited = true
-          apply({ kind: 'channel_closed', close })
-          parents.set(omoSessionId, { kind: 'closed', ...(agentId ? { agentId } : {}) })
-          subagents?.close()
-          if (closing) return
-          emit({ type: 'session.runtime_failed', sessionId, error: { message: describeOmoClose(close) } })
-        })
-        .exhaustive()
+  const retired = new WeakSet<OmoChannel>()
+  const follow = (source: OmoChannel) => {
+    void (async () => {
+      for await (const input of source.inputs) {
+        if (retired.has(source)) continue
+        match(input)
+          .with({ kind: 'event' }, ({ event }) => {
+            apply({ kind: 'omo_event', event })
+            if (event.type === 'task_update' && event.parentSessionId === omoSessionId) subagents?.update(event.tasks)
+            if (event.type !== 'ui_request' || event.request.timeoutMs === undefined) return
+            const requestId = event.request.id
+            const timer = setTimeout(() => {
+              timers.delete(timer)
+              apply({ kind: 'ui_timed_out', requestId })
+            }, event.request.timeoutMs)
+            timers.add(timer)
+          })
+          .with({ kind: 'ignored' }, () => {})
+          .with({ kind: 'unreadable' }, ({ reason }) => console.warn(`paseomo: skipped an OmO line: ${reason}`))
+          .with({ kind: 'closed' }, ({ close }) => {
+            timers.forEach(clearTimeout)
+            timers.clear()
+            exited = true
+            apply({ kind: 'channel_closed', close })
+            parents.set(omoSessionId, { kind: 'closed', ...(agentId ? { agentId } : {}) })
+            subagents?.close()
+            if (closing) return
+            emit({ type: 'session.runtime_failed', sessionId, error: { message: describeOmoClose(close) } })
+          })
+          .exhaustive()
+      }
+    })()
+  }
+  let queued: Promise<unknown> = Promise.resolve()
+  const afterQueued = <T>(work: () => Promise<T>): Promise<T> => {
+    const next = queued.then(work)
+    queued = next.catch((error: unknown) => console.warn(`paseomo: ${String(error)}`))
+    return next
+  }
+  const relaunch = async (sessionPath: string): Promise<Result<void, LaunchError | OmoReadError>> => {
+    retired.add(channel)
+    if (!exited) await channel.close()
+    const gone = () => {
+      exited = true
+      parents.set(omoSessionId, { kind: 'closed', ...(agentId ? { agentId } : {}) })
     }
-  })()
+    const relaunchedSince = new Date().toISOString()
+    const next = await launchOmo(spawn, launch, { sessionPath }, mcpServers)
+    if (!next.ok) {
+      gone()
+      return next
+    }
+    const reopened = await readConfig(next.value, options)
+    if (!reopened.ok) {
+      await next.value.close()
+      gone()
+      return reopened
+    }
+    channel = next.value
+    exited = false
+    follow(channel)
+    parents.set(omoSessionId, { kind: 'live', since: relaunchedSince, ...(agentId ? { agentId } : {}) })
+    if (!closing) emit({ type: 'session.config', sessionId, config: reopened.value.config })
+    return { ok: true, value: undefined }
+  }
+
+  follow(channel)
 
   await reportUsage(undefined)
   const commands = await readOmoAnswer(channel, { type: 'get_commands' }, parseOmoCommands, requestDeadlineMs)
@@ -314,79 +359,108 @@ export async function openOmoSession(
           })
           .exhaustive()
         const steering = turn.kind === 'running'
+        const relaunchDue =
+          turn.relaunch === 'pending' &&
+          !steering &&
+          pendingUi.requests.size === 0 &&
+          !(subagents?.mayHaveLiveTasks() ?? false)
         apply({ kind: 'prompt_sent', clientMessageId, text: shown })
-        void channel
-          .request(
-            {
-              type: 'prompt',
-              message: text,
-              ...(images.length > 0 ? { images } : {}),
-              ...(steering ? { streamingBehavior: 'steer' } : {}),
-            },
-            undefined,
-          )
-          .then((sent) => {
-            if (!sent.ok) return apply({ kind: 'prompt_failed', clientMessageId, error: sent.error })
-            if (asJsonObject(sent.value)?.disposition === 'handled') apply({ kind: 'prompt_handled', clientMessageId })
-          })
+        void afterQueued(async () => {
+          if (closing) return
+          if (relaunchDue && resumablePath !== null) {
+            const idle =
+              exited ||
+              (await readOmoAnswer(channel, { type: 'get_state' }, parseOmoState, activityDeadlineMs).then(
+                (state) => state.ok && state.value.activity === 'idle',
+              ))
+            if (idle) {
+              const relaunched = await relaunch(resumablePath)
+              if (closing) return
+              if (!relaunched.ok) return apply({ kind: 'relaunch_failed', clientMessageId, error: relaunched.error })
+              apply({ kind: 'relaunched' })
+            }
+          }
+          void channel
+            .request(
+              {
+                type: 'prompt',
+                message: text,
+                ...(images.length > 0 ? { images } : {}),
+                ...(steering ? { streamingBehavior: 'steer' } : {}),
+              },
+              undefined,
+            )
+            .then((sent) => {
+              if (!sent.ok) return apply({ kind: 'prompt_failed', clientMessageId, error: sent.error })
+              if (asJsonObject(sent.value)?.disposition === 'handled')
+                apply({ kind: 'prompt_handled', clientMessageId })
+            })
+        })
       },
       answer: (permissionId, response) => apply({ kind: 'ui_answered', requestId: permissionId, response }),
-      interrupt: async () => {
-        const aborted = await channel.request({ type: 'abort' }, requestDeadlineMs)
-        return aborted.ok ? { ok: true, value: undefined } : aborted
+      interrupt: () =>
+        afterQueued(async (): Promise<Result<void, OmoRequestError>> => {
+          const aborted = await channel.request({ type: 'abort' }, requestDeadlineMs)
+          return aborted.ok ? { ok: true, value: undefined } : aborted
+        }),
+      configure: (changes) =>
+        afterQueued(async (): Promise<Result<void, ConfigureError>> => {
+          const unsupported =
+            changes.mode !== undefined
+              ? 'mode'
+              : Object.keys(changes.settings ?? {}).length > 0
+                ? 'settings'
+                : changes.model === null
+                  ? 'model'
+                  : changes.thinkingOption === null
+                    ? 'thinkingOption'
+                    : undefined
+          if (unsupported) return { ok: false, error: { kind: 'unsupported', field: unsupported } }
+          const changedOptions =
+            changes.providerOptions === undefined ? undefined : parseOmoOptions(changes.providerOptions)
+          if (changedOptions && !changedOptions.ok) {
+            return { ok: false, error: { kind: 'options_unreadable', reason: changedOptions.error.reason } }
+          }
+          const model = typeof changes.model === 'string' ? parseProviderModelId(changes.model) : undefined
+          if (model && !model.ok) return { ok: false, error: { kind: 'model_unreadable', reason: model.error.reason } }
+          const commands: OmoCommand[] = [
+            ...(model?.ok
+              ? [{ type: 'set_model', provider: model.value.provider, modelId: model.value.id, scope: 'session' }]
+              : []),
+            ...(changes.thinkingOption
+              ? [{ type: 'set_thinking_level', level: changes.thinkingOption, scope: 'turn' }]
+              : []),
+          ]
+          if (commands.length === 0 && changedOptions === undefined) return { ok: true, value: undefined }
+          let failure: OmoReadError | undefined
+          for (const command of commands) {
+            const answer = await channel.request(command, requestDeadlineMs)
+            if (answer.ok) continue
+            failure = { kind: 'request_failed', command: command.type, error: answer.error }
+            break
+          }
+          const nextOptions =
+            failure === undefined && changedOptions ? { ...options, ...changedOptions.value } : options
+          const configured = await readConfig(channel, nextOptions)
+          if (configured.ok) {
+            options = nextOptions
+            emit({ type: 'session.config', sessionId, config: configured.value.config })
+          }
+          if (failure) return { ok: false, error: failure }
+          return configured.ok ? { ok: true, value: undefined } : { ok: false, error: configured.error }
+        }),
+      canStopRuntime: async () => {
+        if (exited) return true
+        if (turn.kind !== 'idle' || pendingUi.requests.size > 0 || (subagents?.mayHaveLiveTasks() ?? false)) {
+          return false
+        }
+        const state = await readOmoAnswer(channel, { type: 'get_state' }, parseOmoState, activityDeadlineMs)
+        return state.ok && state.value.activity !== 'busy'
       },
-      configure: async (changes) => {
-        const unsupported =
-          changes.mode !== undefined
-            ? 'mode'
-            : Object.keys(changes.settings ?? {}).length > 0
-              ? 'settings'
-              : changes.model === null
-                ? 'model'
-                : changes.thinkingOption === null
-                  ? 'thinkingOption'
-                  : undefined
-        if (unsupported) return { ok: false, error: { kind: 'unsupported', field: unsupported } }
-        const changedOptions =
-          changes.providerOptions === undefined ? undefined : parseOmoOptions(changes.providerOptions)
-        if (changedOptions && !changedOptions.ok) {
-          return { ok: false, error: { kind: 'options_unreadable', reason: changedOptions.error.reason } }
-        }
-        const model = typeof changes.model === 'string' ? parseProviderModelId(changes.model) : undefined
-        if (model && !model.ok) return { ok: false, error: { kind: 'model_unreadable', reason: model.error.reason } }
-        const commands: OmoCommand[] = [
-          ...(model?.ok
-            ? [{ type: 'set_model', provider: model.value.provider, modelId: model.value.id, scope: 'session' }]
-            : []),
-          ...(changes.thinkingOption
-            ? [{ type: 'set_thinking_level', level: changes.thinkingOption, scope: 'turn' }]
-            : []),
-        ]
-        if (commands.length === 0 && changedOptions === undefined) return { ok: true, value: undefined }
-        let failure: OmoReadError | undefined
-        for (const command of commands) {
-          const answer = await channel.request(command, requestDeadlineMs)
-          if (answer.ok) continue
-          failure = { kind: 'request_failed', command: command.type, error: answer.error }
-          break
-        }
-        const nextOptions = failure === undefined && changedOptions ? { ...options, ...changedOptions.value } : options
-        const configured = await readConfig(channel, nextOptions)
-        if (configured.ok) {
-          options = nextOptions
-          emit({ type: 'session.config', sessionId, config: configured.value.config })
-        }
-        if (failure) return { ok: false, error: failure }
-        return configured.ok ? { ok: true, value: undefined } : { ok: false, error: configured.error }
-      },
-      canStopRuntime: () =>
-        exited ||
-        (turn.kind === 'idle' &&
-          pendingUi.requests.size === 0 &&
-          (subagents === undefined || !subagents.mayHaveLiveTasks())),
       close: async () => {
         closing = true
         subagents?.close()
+        await queued
         await channel.close()
       },
     },
@@ -394,6 +468,7 @@ export async function openOmoSession(
 }
 
 const requestDeadlineMs = 60_000
+const activityDeadlineMs = 10_000
 
 async function readConfig(
   channel: OmoChannel,
@@ -421,11 +496,4 @@ async function readConfig(
       },
     },
   }
-}
-
-function describeRequestError(error: OmoRequestError): string {
-  return match(error)
-    .with({ kind: 'closed' }, () => 'OmO closed')
-    .with({ kind: 'failed' }, ({ reason }) => reason)
-    .exhaustive()
 }

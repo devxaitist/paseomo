@@ -299,19 +299,90 @@ describe('OmoSession', () => {
       opened.events.filter((event) => event.type === 'session.turn' && event.state === 'canceled').length
     opened.session.prompt(prompt('m1', 'start'))
     await until(() => opened.events.some((event) => event.type === 'session.turn'))
-    const whileRunning = opened.session.canStopRuntime()
+    const whileRunning = await opened.session.canStopRuntime()
     await opened.session.interrupt()
     await until(() => canceled() === 1)
     opened.session.prompt(prompt('m2', 'ask'))
     await until(() => opened.events.filter((event) => event.type === 'session.permission').length === 2)
     await opened.session.interrupt()
     await until(() => canceled() === 2)
-    const whileAsking = opened.session.canStopRuntime()
+    const whileAsking = await opened.session.canStopRuntime()
     opened.session.answer('ui-1', { behavior: 'allow', updatedInput: { answers: { 'Pick one': 'B' } } })
     await until(() => opened.events.filter((event) => event.type === 'session.permission_resolved').length === 2)
-    const idle = opened.session.canStopRuntime()
+    const idle = await opened.session.canStopRuntime()
     await opened.session.close()
     expect([whileRunning, whileAsking, idle]).toEqual([false, false, true])
+  })
+
+  test('keeps OmO while OmO says it still holds background work', async () => {
+    const busy = await fakeOmo({ FAKE_ACTIVITY: 'busy' }).open({})
+    const idle = await fakeOmo({ FAKE_ACTIVITY: 'idle' }).open({})
+    const answers = [await busy.session.canStopRuntime(), await idle.session.canStopRuntime()]
+    await Promise.all([busy.session.close(), idle.session.close()])
+    expect(answers).toEqual([false, true])
+  })
+
+  test('opens OmO again on the same session file before the next message after a policy refusal', async () => {
+    const omo = fakeOmo({ FAKE_ACTIVITY: 'idle' })
+    const opened = await omo.open({})
+    opened.session.prompt(prompt('m1', 'refuse'))
+    await until(() => failedTurns(opened.events).length === 1)
+    opened.session.prompt(prompt('m2', 'go on'))
+    await until(() => omo.launches() === 2 && sentMessages(omo).includes('go on'))
+    const firstExit = omo.exitCode(0)
+    await opened.session.close()
+    expect(failedTurns(opened.events)[0]).toMatch(
+      /Send your message again; paseomo opens OmO again before sending it\.$/,
+    )
+    expect(omo.args(1)).toEqual(expect.arrayContaining(['--session', '/agent/sessions/new.jsonl']))
+    expect([sentMessages(omo, 0), sentMessages(omo, 1)]).toEqual([['refuse'], ['go on']])
+    expect(firstExit).toBe(0)
+    expect(opened.events.some((event) => event.type === 'session.runtime_failed')).toBe(false)
+  })
+
+  test('sends the next message to the OmO that still holds work after a refusal and says why it failed there', async () => {
+    const omo = fakeOmo({ FAKE_ACTIVITY: 'busy' })
+    const opened = await omo.open({})
+    opened.session.prompt(prompt('m1', 'refuse'))
+    await until(() => failedTurns(opened.events).length === 1)
+    opened.session.prompt(prompt('m2', 'go on'))
+    await until(() => failedTurns(opened.events).length === 2)
+    await opened.session.close()
+    expect(omo.launches()).toBe(1)
+    expect(failedTurns(opened.events)[1]).toMatch(
+      /^undefined is not an object \(evaluating 'block\.thinking\.length'\)\n\npaseomo has to open OmO again/,
+    )
+  })
+
+  test('fails the message when OmO cannot be opened again and tries again with the next message', async () => {
+    const omo = fakeOmo({ FAKE_ACTIVITY: 'idle' }, [1])
+    const opened = await omo.open({})
+    opened.session.prompt(prompt('m1', 'refuse'))
+    await until(() => failedTurns(opened.events).length === 1)
+    opened.session.prompt(prompt('m2', 'one'))
+    await until(() => failedTurns(opened.events).length === 2)
+    opened.session.prompt(prompt('m3', 'two'))
+    await until(() => omo.launches() === 3 && sentMessages(omo).includes('two'))
+    await opened.session.close()
+    expect(failedTurns(opened.events)[1]).toBe(
+      'Could not open OmO again after the refused turn: OmO was not found: omo',
+    )
+    expect(sentMessages(omo)).toEqual(['two'])
+    expect(opened.events.some((event) => event.type === 'session.runtime_failed')).toBe(false)
+  })
+
+  test('stops the OmO it is opening again when the session closes meanwhile', async () => {
+    const omo = fakeOmo({ FAKE_ACTIVITY: 'idle', FAKE_SLOW_RESUME: '1' })
+    const opened = await omo.open({})
+    opened.session.prompt(prompt('m1', 'refuse'))
+    await until(() => failedTurns(opened.events).length === 1)
+    opened.session.prompt(prompt('m2', 'go on'))
+    await until(() => omo.launches() === 2)
+    const configs = opened.events.filter((event) => event.type === 'session.config').length
+    await opened.session.close()
+    expect(omo.exitCode(1)).toBe(0)
+    expect(sentMessages(omo, 1)).toEqual([])
+    expect(opened.events.filter((event) => event.type === 'session.config').length).toBe(configs)
   })
 
   test('switches the model for this session only, publishes what OmO reports and refuses a mode change', async () => {
@@ -461,10 +532,10 @@ describe('OmoSession', () => {
     )
     opened.session.prompt(prompt('m2', 'finish'))
     await until(() => opened.events.some((event) => event.type === 'session.turn' && event.state === 'completed'))
-    const whileSubtaskMayRun = opened.session.canStopRuntime()
+    const whileSubtaskMayRun = await opened.session.canStopRuntime()
     opened.session.prompt(prompt('m3', 'crash'))
     await until(() => opened.events.some((event) => event.type === 'session.runtime_failed'))
-    expect([whileSubtaskMayRun, opened.session.canStopRuntime()]).toEqual([false, true])
+    expect([whileSubtaskMayRun, await opened.session.canStopRuntime()]).toEqual([false, true])
   })
 
   test('ends the turn of a command that OmO handled itself without running the agent', async () => {
@@ -585,6 +656,7 @@ const models = [
 ]
 let model = { provider: 'anthropic', id: 'claude-sonnet-9' }
 let thinkingLevel = 'off'
+let refused = false
 const settle = (stopReason) => {
   write({ type: 'agent_end', messages: [{ role: 'assistant', content: [], stopReason }], willRetry: false })
   write({ type: 'agent_settled' })
@@ -599,7 +671,10 @@ const handlers = {
     thinkingLevel = command.level
     respond(command, true)
   },
-  get_available_models: (command) => respond(command, true, { models }),
+  get_available_models: (command) =>
+    process.env.FAKE_SLOW_RESUME && args.includes('--session')
+      ? setTimeout(() => respond(command, true, { models }), 300)
+      : respond(command, true, { models }),
   get_commands: (command) =>
     process.env.FAKE_COMMANDS_FAIL
       ? respond(command, false, null, 'commands unavailable')
@@ -626,8 +701,26 @@ const handlers = {
           sessionFile: args.includes('--session') ? args[args.indexOf('--session') + 1] : '/agent/sessions/new.jsonl',
           model,
           thinkingLevel,
+          ...(process.env.FAKE_ACTIVITY
+            ? { activity: { busy: process.env.FAKE_ACTIVITY === 'busy', wakeSources: {} } }
+            : {}),
         }),
   prompt: (command) => {
+    if (refused) return respond(command, false, null, "undefined is not an object (evaluating 'block.thinking.length')")
+    if (command.message === 'refuse') {
+      refused = true
+      respond(command, true)
+      write({ type: 'agent_start' })
+      write({
+        type: 'agent_end',
+        messages: [
+          { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Claude refused this request (reasoning_extraction)' },
+        ],
+        willRetry: false,
+        failure: { category: 'policy_refusal', reason: 'the model declined the request', action: 'rephrase the request' },
+      })
+      return write({ type: 'agent_settled' })
+    }
     if (command.message === '/websearch') {
       write({ type: 'extension_ui_request', id: 'n-ws', method: 'notify', message: 'Web search active', notifyType: 'info' })
       return respond(command, true, { disposition: 'handled' })
@@ -682,33 +775,45 @@ process.stdin.on('data', (chunk) => {
 process.stdin.on('end', () => process.exit(0))
 `
 
-function fakeOmo(extraEnv: Record<string, string> = {}) {
-  const received = join(scratch, `received-${crypto.randomUUID()}.jsonl`)
-  writeFileSync(received, '')
-  let launchedArgs: string[] = []
+function fakeOmo(extraEnv: Record<string, string> = {}, failedLaunches: number[] = []) {
+  const launches: { args: string[]; received: string; child: ReturnType<SpawnProcess> }[] = []
   let launchedEnv: Record<string, string> = {}
-  let child: ReturnType<SpawnProcess> | undefined
   const fakeSpawn: SpawnProcess = (_command, args, options) => {
-    launchedArgs = args
+    const received = join(scratch, `received-${crypto.randomUUID()}.jsonl`)
+    writeFileSync(received, '')
     launchedEnv = options.env
-    child = spawn(process.execPath, ['-e', fakeOmoScript], {
-      cwd: options.cwd,
-      env: { ...process.env, ...options.env, ...extraEnv, FAKE_ARGS: JSON.stringify(args), FAKE_RECEIVED: received },
-      stdio: 'pipe',
-    })
+    const child = failedLaunches.includes(launches.length)
+      ? spawn(join(scratch, 'missing-omo'), args, { cwd: options.cwd, env: options.env, stdio: 'pipe' })
+      : spawn(process.execPath, ['-e', fakeOmoScript], {
+          cwd: options.cwd,
+          env: {
+            ...process.env,
+            ...options.env,
+            ...extraEnv,
+            FAKE_ARGS: JSON.stringify(args),
+            FAKE_RECEIVED: received,
+          },
+          stdio: 'pipe',
+        })
+    launches.push({ args, received, child })
     return child
   }
+  const last = () => launches.length - 1
   return {
     spawn: fakeSpawn,
-    args: () => launchedArgs,
+    launches: () => launches.length,
+    args: (index = last()) => launches[index]?.args ?? [],
     env: () => launchedEnv,
-    exitCode: () => child?.exitCode,
-    kill: (signal: NodeJS.Signals) => child?.kill(signal),
-    received: (): Record<string, unknown>[] =>
-      readFileSync(received, 'utf8')
+    exitCode: (index = last()) => launches[index]?.child.exitCode,
+    kill: (signal: NodeJS.Signals) => launches.at(-1)?.child.kill(signal),
+    received: (index = last()): Record<string, unknown>[] => {
+      const launched = launches[index]
+      if (!launched) return []
+      return readFileSync(launched.received, 'utf8')
         .split('\n')
         .filter((line) => line !== '')
-        .map((line) => JSON.parse(line)),
+        .map((line) => JSON.parse(line))
+    },
     open: async (overrides: Partial<Extract<ProviderInput, { type: 'session.open' }>>, fs = fsPromises) => {
       const events: ProviderEvent[] = []
       const parents = new Map<string, ParentState>()
@@ -761,11 +866,17 @@ function prompt(clientMessageId: string, text: string) {
   }
 }
 
-function sentMessages(omo: ReturnType<typeof fakeOmo>): unknown[] {
+function sentMessages(omo: ReturnType<typeof fakeOmo>, index?: number): unknown[] {
   return omo
-    .received()
+    .received(index)
     .filter((received) => received.type === 'prompt')
     .map((received) => received.message)
+}
+
+function failedTurns(events: ProviderEvent[]): string[] {
+  return events.flatMap((event) =>
+    event.type === 'session.turn' && event.state === 'failed' ? [event.error?.message ?? ''] : [],
+  )
 }
 
 async function until(condition: () => boolean) {

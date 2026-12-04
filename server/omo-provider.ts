@@ -13,6 +13,7 @@ import { match } from 'ts-pattern'
 import type { ParseError, Result } from '../shared/result'
 import {
   type ConnectSocket,
+  describeOmoError,
   launchOmo,
   type OmoLaunch,
   type OmoRequestError,
@@ -102,10 +103,11 @@ export function connectOmoProvider(
         if (!configured.ok) return fail(requestId, describeError(configured.error))
         emit({ type: 'request.completed', requestId })
       })
-      .with({ type: 'session.can_stop_runtime' }, ({ requestId, sessionId }) => {
+      .with({ type: 'session.can_stop_runtime' }, async ({ requestId, sessionId }) => {
         const session = sessions.get(sessionId)
         if (!session && !parseSubagentSessionId(sessionId).ok) return fail(requestId, `Unknown session ${sessionId}`)
-        emit({ type: 'session.can_stop_runtime', requestId, sessionId, canStop: session?.canStopRuntime() ?? true })
+        const canStop = session ? await session.canStopRuntime() : true
+        emit({ type: 'session.can_stop_runtime', requestId, sessionId, canStop })
       })
       .with({ type: 'session.close' }, async ({ requestId, sessionId }) => {
         await sessions.get(sessionId)?.close()
@@ -236,16 +238,19 @@ const sessionScanLimit = 200
 
 function describeError(error: OpenSessionError | ConfigureError | OmoRequestError): string {
   return match(error)
-    .with({ kind: 'not_found' }, ({ command }) => `OmO was not found: ${command}`)
-    .with({ kind: 'not_executable' }, ({ command }) => `OmO is not executable: ${command}`)
-    .with({ kind: 'spawn_failed' }, ({ command, message }) => `Could not start OmO (${command}): ${message}`)
     .with({ kind: 'persistence_unreadable' }, ({ reason }) => `Could not tell which OmO session to resume: ${reason}`)
-    .with({ kind: 'request_failed' }, ({ command, error }) => `${command}: ${describeError(error)}`)
-    .with({ kind: 'response_unreadable' }, ({ command, reason }) => `Could not read the ${command} answer: ${reason}`)
     .with({ kind: 'unsupported' }, ({ field }) => `OmO cannot change ${field} from Paseo`)
     .with({ kind: 'model_unreadable' }, ({ reason }) => reason)
     .with({ kind: 'options_unreadable' }, ({ reason }) => `Could not change the OmO options: ${reason}`)
-    .with({ kind: 'closed' }, () => 'OmO closed')
-    .with({ kind: 'failed' }, ({ reason }) => reason)
+    .with(
+      { kind: 'not_found' },
+      { kind: 'not_executable' },
+      { kind: 'spawn_failed' },
+      { kind: 'request_failed' },
+      { kind: 'response_unreadable' },
+      { kind: 'closed' },
+      { kind: 'failed' },
+      (omoError) => describeOmoError(omoError),
+    )
     .exhaustive()
 }
