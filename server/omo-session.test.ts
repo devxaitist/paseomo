@@ -322,20 +322,29 @@ describe('OmoSession', () => {
     expect(answers).toEqual([false, true])
   })
 
+  test('does not let OmO stop when a message starts a turn while it asks OmO about its work', async () => {
+    const opened = await fakeOmo({ FAKE_ACTIVITY: 'idle', FAKE_SLOW_STATE: '1' }).open({})
+    const asked = opened.session.canStopRuntime()
+    opened.session.prompt(prompt('m1', 'go on'))
+    const answer = await asked
+    await opened.session.close()
+    expect(answer).toBe(false)
+  })
+
   test('opens OmO again on the same session file before the next message after a policy refusal', async () => {
     const omo = fakeOmo({ FAKE_ACTIVITY: 'idle' })
     const opened = await omo.open({})
     opened.session.prompt(prompt('m1', 'refuse'))
     await until(() => failedTurns(opened.events).length === 1)
-    opened.session.prompt(prompt('m2', 'go on'))
-    await until(() => omo.launches() === 2 && sentMessages(omo).includes('go on'))
+    opened.session.prompt(prompt('m2', 'notify'))
+    await until(() => opened.turnEvents().some(([, state]) => state === 'completed'))
     const firstExit = omo.exitCode(0)
     await opened.session.close()
     expect(failedTurns(opened.events)[0]).toMatch(
       /Send your message again; paseomo opens OmO again before sending it\.$/,
     )
     expect(omo.args(1)).toEqual(expect.arrayContaining(['--session', '/agent/sessions/new.jsonl']))
-    expect([sentMessages(omo, 0), sentMessages(omo, 1)]).toEqual([['refuse'], ['go on']])
+    expect([sentMessages(omo, 0), sentMessages(omo, 1)]).toEqual([['refuse'], ['notify']])
     expect(firstExit).toBe(0)
     expect(opened.events.some((event) => event.type === 'session.runtime_failed')).toBe(false)
   })
@@ -369,6 +378,24 @@ describe('OmoSession', () => {
     )
     expect(sentMessages(omo)).toEqual(['two'])
     expect(opened.events.some((event) => event.type === 'session.runtime_failed')).toBe(false)
+  })
+
+  test('says a message sent while OmO was being opened again was not delivered when opening it fails', async () => {
+    const omo = fakeOmo({ FAKE_ACTIVITY: 'idle' }, [1])
+    const opened = await omo.open({})
+    const notDelivered = () =>
+      opened.events.flatMap((event) =>
+        event.type === 'timeline.item' && event.item.type === 'error' ? [event.item.message] : [],
+      )
+    opened.session.prompt(prompt('m1', 'refuse'))
+    await until(() => failedTurns(opened.events).length === 1)
+    opened.session.prompt(prompt('m2', 'one'))
+    opened.session.prompt(prompt('m3', 'more'))
+    await until(() => failedTurns(opened.events).length === 2 && notDelivered().length === 1)
+    await opened.session.close()
+    expect(notDelivered()).toEqual([
+      'Message was not delivered: Could not open OmO again after the refused turn: OmO was not found: omo',
+    ])
   })
 
   test('stops the OmO it is opening again when the session closes meanwhile', async () => {
@@ -693,18 +720,21 @@ const handlers = {
           contextUsage: { tokens: 150, contextWindow: 200000, percent: 0.1 },
         }),
   get_protocol_info: (command) => respond(command, true, { agentDir: '/nonexistent-agent', protocolVersion: 1 }),
-  get_state: (command) =>
-    process.env.FAKE_STATE_FAILS
-      ? respond(command, false, null, 'state unavailable')
-      : respond(command, true, {
-          sessionId: 'omo-session-1',
-          sessionFile: args.includes('--session') ? args[args.indexOf('--session') + 1] : '/agent/sessions/new.jsonl',
-          model,
-          thinkingLevel,
-          ...(process.env.FAKE_ACTIVITY
-            ? { activity: { busy: process.env.FAKE_ACTIVITY === 'busy', wakeSources: {} } }
-            : {}),
-        }),
+  get_state: (command) => {
+    const answer = () =>
+      process.env.FAKE_STATE_FAILS
+        ? respond(command, false, null, 'state unavailable')
+        : respond(command, true, {
+            sessionId: 'omo-session-1',
+            sessionFile: args.includes('--session') ? args[args.indexOf('--session') + 1] : '/agent/sessions/new.jsonl',
+            model,
+            thinkingLevel,
+            ...(process.env.FAKE_ACTIVITY
+              ? { activity: { busy: process.env.FAKE_ACTIVITY === 'busy', wakeSources: {} } }
+              : {}),
+          })
+    return process.env.FAKE_SLOW_STATE ? setTimeout(answer, 200) : answer()
+  },
   prompt: (command) => {
     if (refused) return respond(command, false, null, "undefined is not an object (evaluating 'block.thinking.length')")
     if (command.message === 'refuse') {
