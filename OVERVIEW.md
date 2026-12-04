@@ -1,4 +1,4 @@
-paseomo adds OmO Native, the `omo` coding agent from oh-my-openagent, as an agent provider in Paseo. It is in early development and has been tested with Paseo 0.18.1 and OmO 5.1.90 on macOS.
+paseomo adds OmO Native, the `omo` coding agent from oh-my-openagent, as an agent provider in Paseo. It is in early development and has been tested with Paseo 0.19.0 and OmO 5.1.92 on macOS.
 
 You answer OmO's questions from Paseo's cards, send images and attachments with a prompt, keep Ultrawork on with a toggle in the composer, follow the subtasks OmO delegates as subagents, and watch OmO workflow runs wave by wave on a board in each workspace. When Paseo tools are turned on for agents (`daemon.mcp.injectIntoAgents`, off by default), OmO can use them as well.
 
