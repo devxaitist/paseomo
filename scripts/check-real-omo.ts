@@ -82,14 +82,14 @@ async function main(argv: string[]): Promise<number> {
     (setupError): { setupError?: SetupError; crash?: string } => ({ setupError }),
     (error: unknown): { setupError?: SetupError; crash?: string } => ({ crash: describeError(error) }),
   )
+  const [paseoVersion, omoVersion] = await Promise.all([
+    runCommand([options.value.paseoPath, '--version'], { timeoutMs: 30_000 }),
+    runCommand(['env', `HOME=${home.omoHome}`, options.value.omoPath, '--version'], { timeoutMs: 60_000 }),
+  ])
   const stopped = await stopCheckDaemon(runCommand, home)
   const removed: Awaited<ReturnType<typeof removeCheckHome>> = options.value.keepHome
     ? { ok: true, value: undefined }
     : await removeCheckHome(fsPromises, home)
-  const [paseoVersion, omoVersion] = await Promise.all([
-    runCommand([options.value.paseoPath, '--version'], { timeoutMs: 30_000 }),
-    runCommand([options.value.omoPath, '--version'], { timeoutMs: 60_000 }),
-  ])
   console.log(`paseomo real OmO check, model ${options.value.model}`)
   console.log(`paseo ${paseoVersion.stdout.trim()}, ${omoVersion.stdout.trim()}`)
   for (const result of results) {
@@ -528,11 +528,19 @@ async function stopCheckDaemon(
       .split('\n')
       .filter((line) => line.trim() !== '')
       .map(Number)
-  let pids = await left()
+  const leftAfter = async (ms: number) => {
+    const deadline = Date.now() + ms
+    let pids = await left()
+    while (pids.length > 0 && Date.now() < deadline) {
+      await Bun.sleep(1_000)
+      pids = await left()
+    }
+    return pids
+  }
+  let pids = await leftAfter(20_000)
   if (pids.length > 0) {
     await run(['kill', ...pids.map(String)], { timeoutMs: 10_000 })
-    await Bun.sleep(3_000)
-    pids = await left()
+    pids = await leftAfter(15_000)
   }
   return pids.length === 0 ? { ok: true, value: undefined } : { ok: false, error: { kind: 'processes_left', pids } }
 }
