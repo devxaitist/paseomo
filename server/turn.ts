@@ -19,7 +19,7 @@ export function applyToTurn(state: TurnState, input: SessionInput): { state: Tur
   const { sessionId, nextTurnSeq, relaunch } = state
   const unchanged = { state, events: [] }
   const start = (origin: TurnOrigin) => {
-    const turnId = `turn-${nextTurnSeq}`
+    const turnId = `turn-${sessionId}-${nextTurnSeq}`
     const running: TurnState = { kind: 'running', sessionId, nextTurnSeq: nextTurnSeq + 1, relaunch, turnId, origin }
     const started: ProviderEvent = { type: 'session.turn', sessionId, turnId, state: 'started' }
     return { running, turnId, started }

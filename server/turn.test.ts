@@ -11,17 +11,23 @@ describe('applyToTurn', () => {
         type: 'session.prompt_result',
         sessionId: 's',
         clientMessageId: 'm1',
-        result: { type: 'turn', turnId: 'turn-1' },
+        result: { type: 'turn', turnId: 'turn-s-1' },
       },
-      { type: 'session.turn', sessionId: 's', turnId: 'turn-1', state: 'started' },
+      { type: 'session.turn', sessionId: 's', turnId: 'turn-s-1', state: 'started' },
       {
         type: 'session.prompt_result',
         sessionId: 's',
         clientMessageId: 'm2',
-        result: { type: 'steer', turnId: 'turn-1' },
+        result: { type: 'steer', turnId: 'turn-s-1' },
       },
     ])
     expect(state.kind).toBe('running')
+  })
+
+  test('gives a session opened again for the same agent turn ids the earlier session did not use', () => {
+    const [earlier, reopened] = ['s1', 's2'].map((sessionId) => run({ ...idle, sessionId }, [prompt('m1')]).state)
+    expect(earlier).toMatchObject({ kind: 'running', turnId: 'turn-s1-1' })
+    expect(reopened).toMatchObject({ kind: 'running', turnId: 'turn-s2-1' })
   })
 
   test('ends the turn only when OmO settles, with the outcome of the last run end', () => {
@@ -29,7 +35,7 @@ describe('applyToTurn', () => {
     expect(failed.events.at(-1)).toEqual({
       type: 'session.turn',
       sessionId: 's',
-      turnId: 'turn-1',
+      turnId: 'turn-s-1',
       state: 'failed',
       error: { message: '429 rate limited' },
     })
@@ -37,19 +43,24 @@ describe('applyToTurn', () => {
     expect(retried.events.at(-1)).toEqual({
       type: 'session.turn',
       sessionId: 's',
-      turnId: 'turn-1',
+      turnId: 'turn-s-1',
       state: 'completed',
     })
     const aborted = run(idle, [prompt('m1'), end('aborted'), settled])
-    expect(aborted.events.at(-1)).toEqual({ type: 'session.turn', sessionId: 's', turnId: 'turn-1', state: 'canceled' })
+    expect(aborted.events.at(-1)).toEqual({
+      type: 'session.turn',
+      sessionId: 's',
+      turnId: 'turn-s-1',
+      state: 'canceled',
+    })
     expect(aborted.state).toEqual({ kind: 'idle', sessionId: 's', nextTurnSeq: 2, relaunch: 'not_needed' })
   })
 
   test('opens an autonomous turn when OmO wakes up on its own', () => {
     const { events } = run(idle, [{ kind: 'omo_event', event: { type: 'agent_start' } }, settled])
     expect(events).toEqual([
-      { type: 'session.turn', sessionId: 's', turnId: 'turn-1', state: 'started' },
-      { type: 'session.turn', sessionId: 's', turnId: 'turn-1', state: 'completed' },
+      { type: 'session.turn', sessionId: 's', turnId: 'turn-s-1', state: 'started' },
+      { type: 'session.turn', sessionId: 's', turnId: 'turn-s-1', state: 'completed' },
     ])
   })
 
@@ -73,7 +84,7 @@ describe('applyToTurn', () => {
 
   test('keeps the running turn when a command steered into it was handled by OmO', () => {
     const { state } = run(idle, [prompt('m1'), prompt('m2'), { kind: 'prompt_handled', clientMessageId: 'm2' }])
-    expect(state).toMatchObject({ kind: 'running', turnId: 'turn-1' })
+    expect(state).toMatchObject({ kind: 'running', turnId: 'turn-s-1' })
   })
 
   test('fails the running turn when the prompt request fails or OmO exits', () => {

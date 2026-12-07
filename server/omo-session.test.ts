@@ -247,7 +247,7 @@ describe('OmoSession', () => {
       ),
     ).toEqual([
       [undefined, 150],
-      ['turn-1', 150],
+      ['turn-s1-1', 150],
     ])
     expect(omo.received().filter((command) => command.type === 'get_session_stats')).toHaveLength(2)
   })
@@ -570,8 +570,8 @@ describe('OmoSession', () => {
     opened.session.prompt(prompt('m1', '/websearch'))
     await until(() => opened.events.some((event) => event.type === 'session.turn' && event.state !== 'started'))
     expect(opened.events.filter((event) => event.type === 'session.turn')).toEqual([
-      { type: 'session.turn', sessionId: 's1', turnId: 'turn-1', state: 'started' },
-      { type: 'session.turn', sessionId: 's1', turnId: 'turn-1', state: 'completed' },
+      { type: 'session.turn', sessionId: 's1', turnId: 'turn-s1-1', state: 'started' },
+      { type: 'session.turn', sessionId: 's1', turnId: 'turn-s1-1', state: 'completed' },
     ])
   })
 
