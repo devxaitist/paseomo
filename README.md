@@ -12,7 +12,7 @@ paseomo runs [OmO](https://github.com/code-yeongyu/oh-my-openagent) (the `omo` C
 - Send images and attachments (pull requests, issues, review comments, uploaded files) with a prompt. OmO gets attachments as text in the format Paseo uses for text-only providers, and uploaded files by path.
 - Keep Ultrawork on for an agent with a toggle in the composer. OmO then gets `ulw` in front of each message that does not start with a command or a skill.
 - Show the subtasks OmO delegates as subagents under the parent conversation.
-- Let OmO use [Paseo's tools](https://paseo.sh/docs/mcp) for agents, workspaces and terminals. Paseo 0.19 and later turn them on by default (`daemon.tools.enabled`). On earlier versions, turn them on with `daemon.mcp.injectIntoAgents`.
+- Let OmO use [Paseo's tools](https://paseo.sh/docs/mcp) for agents, workspaces and terminals. Paseo 0.19 and later turn them on by default (`daemon.tools.enabled`). On earlier versions, turn them on with `daemon.mcp.injectIntoAgents`. On Paseo 0.20 and later, OmO cannot use them to start agents of other providers, such as Claude Code or Codex, or to create schedules, because Paseo checks the calling agent's permission mode and paseomo gives OmO agents no permission mode.
 - Show OmO workflow runs wave by wave on a board in each workspace, including past runs.
 - On Paseo 0.18 or later, ask OmO for its model list only when Paseo has no cached list or the `omo` executable changes, not on Paseo's 30-minute refresh timer. After you change OmO's models, refresh the list in Paseo's provider settings.
 
