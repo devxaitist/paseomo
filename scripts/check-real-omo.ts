@@ -22,6 +22,7 @@ type CheckFs = Pick<
 type CheckHome = {
   root: string
   paseoHome: string
+  paseoCommand: string[]
   omoHome: string
   workspaceDir: string
   omoLaunchLog: string
@@ -69,10 +70,15 @@ type CheckOptions = { model: string; omoPath: string; paseoPath: string; keepHom
 async function main(argv: string[]): Promise<number> {
   const options = parseCheckOptions(argv)
   if (!options.ok) return reportSetupError(options.error)
+  const omoDir = join(homedir(), '.omo')
+  const realOmoFiles = [join(omoDir, 'omo.jsonc'), join(omoDir, 'agent', 'models.json')]
+  const readRealOmoFiles = () =>
+    Promise.all(realOmoFiles.map((path) => fsPromises.readFile(path, 'utf8').catch(() => '')))
+  const realOmoBefore = await readRealOmoFiles()
   const prepared = await prepareCheckHome(fsPromises, {
     repoDir: join(import.meta.dir, '..'),
     omoPath: options.value.omoPath,
-    omoDir: join(homedir(), '.omo'),
+    omoDir,
     port: await findFreePort(),
   })
   if (!prepared.ok) return reportSetupError(prepared.error)
@@ -90,6 +96,8 @@ async function main(argv: string[]): Promise<number> {
   const removed: Awaited<ReturnType<typeof removeCheckHome>> = options.value.keepHome
     ? { ok: true, value: undefined }
     : await removeCheckHome(fsPromises, home)
+  const realOmoAfter = await readRealOmoFiles()
+  const changedOmoFiles = realOmoFiles.filter((_, index) => realOmoBefore[index] !== realOmoAfter[index])
   console.log(`paseomo real OmO check, model ${options.value.model}`)
   console.log(`paseo ${paseoVersion.stdout.trim()}, ${omoVersion.stdout.trim()}`)
   for (const result of results) {
@@ -99,11 +107,12 @@ async function main(argv: string[]): Promise<number> {
   }
   if (!stopped.ok) console.log(`cleanup: processes left running: ${stopped.error.pids.join(' ')}`)
   if (!removed.ok) console.log(`cleanup: could not remove ${removed.error.path}: ${removed.error.message}`)
+  for (const path of changedOmoFiles) console.log(`cleanup: ${path} changed during the check`)
   if (options.value.keepHome) console.log(`kept the temporary home: ${home.root}`)
   if (ran.crash !== undefined) console.log(`the check stopped on an unexpected error: ${ran.crash}`)
   if (ran.setupError) return reportSetupError(ran.setupError)
   const passed = ran.crash === undefined && results.every((result) => result.outcome === 'passed')
-  return passed && stopped.ok && removed.ok ? 0 : 1
+  return passed && stopped.ok && removed.ok && changedOmoFiles.length === 0 ? 0 : 1
 }
 
 async function runScenarios(
@@ -174,9 +183,12 @@ async function prepareCheckHome(
   )
   if (!made.ok) return { ok: false, error: { kind: 'write_failed', path: tmpdir(), message: made.error } }
   const root = made.value
+  const paseoHome = join(root, 'paseo')
+  const daemonHome = join(root, 'daemon-home')
   const home: CheckHome = {
     root,
-    paseoHome: join(root, 'paseo'),
+    paseoHome,
+    paseoCommand: ['env', `HOME=${daemonHome}`, 'paseo', '--home', paseoHome],
     omoHome: join(root, 'omo-home'),
     workspaceDir: join(root, 'workspace'),
     omoLaunchLog: join(root, 'omo-launches.log'),
@@ -192,6 +204,7 @@ async function prepareCheckHome(
   }
   const steps: [string, () => Promise<unknown>][] = [
     [home.paseoHome, () => fs.mkdir(home.paseoHome, { recursive: true })],
+    [daemonHome, () => fs.mkdir(daemonHome, { recursive: true })],
     [omoAgentDir, () => fs.mkdir(omoAgentDir, { recursive: true })],
     [home.workspaceDir, () => fs.mkdir(home.workspaceDir, { recursive: true })],
     [omoConfig, () => fs.copyFile(omoConfig, join(home.omoHome, '.omo', 'omo.jsonc'))],
@@ -223,7 +236,7 @@ async function prepareCheckHome(
 }
 
 async function startCheckDaemon(run: RunCommand, home: CheckHome): Promise<Result<void, StartError>> {
-  const started = await run(['paseo', '--home', home.paseoHome, 'daemon', 'start'], { timeoutMs: 120_000 })
+  const started = await run([...home.paseoCommand, 'daemon', 'start'], { timeoutMs: 120_000 })
   if (started.exitCode !== 0) {
     return { ok: false, error: { kind: 'daemon_failed', message: (started.stderr || started.stdout).trim() } }
   }
@@ -241,13 +254,12 @@ async function checkModelList(
     (await fs.readFile(home.omoLaunchLog, 'utf8').catch(() => ''))
       .split('\n')
       .filter((line) => line.includes('--no-session')).length
-  const listModels = () =>
-    run(['paseo', '--home', home.paseoHome, 'provider', 'models', 'omo', '--json'], { timeoutMs })
+  const listModels = () => run([...home.paseoCommand, 'provider', 'models', 'omo', '--json'], { timeoutMs })
   const first = await listModels()
   const afterFirst = await catalogLaunches()
   const second = await listModels()
   const afterSecond = await catalogLaunches()
-  const restarted = await run(['paseo', '--home', home.paseoHome, 'daemon', 'restart'], { timeoutMs })
+  const restarted = await run([...home.paseoCommand, 'daemon', 'restart'], { timeoutMs })
   const ready = restarted.exitCode === 0 ? await waitForPlugin(run, home, timeoutMs) : undefined
   const third = await listModels()
   const afterThird = await catalogLaunches()
@@ -522,7 +534,7 @@ async function stopCheckDaemon(
   run: RunCommand,
   home: CheckHome,
 ): Promise<Result<void, { kind: 'processes_left'; pids: number[] }>> {
-  await run(['paseo', '--home', home.paseoHome, 'daemon', 'stop'], { timeoutMs: 60_000 })
+  await run([...home.paseoCommand, 'daemon', 'stop'], { timeoutMs: 60_000 })
   const left = async () =>
     (await run(['pgrep', '-f', home.root], { timeoutMs: 10_000 })).stdout
       .split('\n')
@@ -562,7 +574,7 @@ async function waitForPlugin(run: RunCommand, home: CheckHome, timeoutMs: number
   const deadline = Date.now() + timeoutMs
   let last = ''
   while (Date.now() < deadline) {
-    const listed = await run(['paseo', '--home', home.paseoHome, 'plugin', 'ls', '--json'], { timeoutMs: 30_000 })
+    const listed = await run([...home.paseoCommand, 'plugin', 'ls', '--json'], { timeoutMs: 30_000 })
     const parsed = parseJsonText(listed.stdout)
     const plugin = (parsed.ok && Array.isArray(parsed.value) ? parsed.value : [])
       .map((value) => asJsonObject(value))
