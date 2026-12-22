@@ -132,7 +132,10 @@ async function runScenarios(
   const daemon = createHostClient(`127.0.0.1:${home.port}`, {
     clientId: `paseomo-check-${randomUUID()}`,
     clientType: 'cli',
-    localCredential: () => fsPromises.readFile(join(home.paseoHome, 'local-credential'), 'utf8').then((s) => s.trim()),
+    legacyLocalCredential: await fsPromises.readFile(join(home.paseoHome, 'local-credential'), 'utf8').then(
+      (text) => text.trim(),
+      () => undefined,
+    ),
   })
   const connectFailure = await daemon.connect().then(
     () => undefined,
