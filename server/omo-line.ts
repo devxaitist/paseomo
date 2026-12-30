@@ -35,6 +35,7 @@ export type OmoEvent =
 export type OmoLine =
   | { kind: 'response'; id: string; success: true; data: JsonValue }
   | { kind: 'response'; id: string; success: false; error: string }
+  | { kind: 'unread_request'; error: string }
   | { kind: 'event'; sessionId?: string; event: OmoEvent }
   | { kind: 'ignored'; type: string }
 
@@ -47,7 +48,11 @@ export function parseOmoLine(line: string): Result<OmoLine, ParseError> {
   if (!record || typeof record.type !== 'string') return { ok: false, error: { reason: 'line has no type' } }
   const type = record.type
   if (type === 'response') {
-    if (typeof record.id !== 'string') return { ok: true, value: { kind: 'ignored', type } }
+    if (typeof record.id !== 'string') {
+      return record.command === 'parse' && typeof record.error === 'string'
+        ? { ok: true, value: { kind: 'unread_request', error: record.error } }
+        : { ok: true, value: { kind: 'ignored', type } }
+    }
     return record.success === true
       ? { ok: true, value: { kind: 'response', id: record.id, success: true, data: record.data ?? null } }
       : {

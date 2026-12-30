@@ -41,6 +41,7 @@ type CheckContext = {
 type Scenario =
   | 'text'
   | 'image'
+  | 'long_message'
   | 'attachments'
   | 'subagent'
   | 'board'
@@ -155,6 +156,7 @@ async function runScenarios(
   const checks: [Scenario, (context: CheckContext) => Promise<ScenarioResult>][] = [
     ['text', checkText],
     ['image', checkImage],
+    ['long_message', checkLongMessage],
     ['attachments', checkAttachments],
     ['ultrawork', checkUltrawork],
     ['question', checkQuestion],
@@ -326,6 +328,26 @@ async function checkImage(context: CheckContext): Promise<ScenarioResult> {
       ? 'OmO received the same image bytes'
       : `OmO received ${turn?.images.length ?? 0} images, none equal to the sent PNG`,
     reply: finish.lastMessage ?? '',
+  }
+}
+
+async function checkLongMessage(context: CheckContext): Promise<ScenarioResult> {
+  const agent = await createAgent(context, 'long_message')
+  const refused = await agent.run('x'.repeat(lengthOmoRefuses), { timeoutMs: context.deadlineMs })
+  if (refused.status !== 'error') {
+    return {
+      scenario: 'long_message',
+      outcome: 'failed',
+      detail: `the turn of a message too long for OmO ended as ${refused.status} instead of an error`,
+    }
+  }
+  const next = await agent.run('Reply with exactly: pong.', { timeoutMs: context.deadlineMs })
+  if (next.status !== 'idle') return failedTurn('long_message', next)
+  return {
+    scenario: 'long_message',
+    outcome: 'passed',
+    detail: `the turn failed with "${refused.error}" and the next message got a reply`,
+    reply: next.lastMessage ?? '',
   }
 }
 
@@ -780,6 +802,8 @@ const runCommand: RunCommand = async (command, { timeoutMs }) => {
   clearTimeout(timer)
   return { exitCode, stdout, stderr }
 }
+
+const lengthOmoRefuses = 17_000_000
 
 const stripesPng =
   'iVBORw0KGgoAAAANSUhEUgAAAFoAAAAeCAIAAAAjA54vAAAASElEQVR42u3QQQ0AIAwEsJOOAETMKai47NOkCpp3U5JpOZmS6NChQ4cOHTp06NChQ4cOHTp06NChQ4cOHTp06NChQ4cOHTsdHxtclFL5d3HSAAAAAElFTkSuQmCC'
