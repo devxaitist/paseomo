@@ -75,6 +75,20 @@ describe('launchOmo', () => {
     expect(refused).toEqual({ ok: false, error: { kind: 'failed', reason: 'refused' } })
   })
 
+  test('fails the longest waiting request when OmO found one too long to read', async () => {
+    const channel = await launched(fakeOmo(), undefined, {})
+    const [short, long] = await Promise.all([
+      channel.request({ type: 'get_state', delayMs: 80 }, 5000),
+      channel.request({ type: 'prompt', message: 'x'.repeat(2000) }, 5000),
+    ])
+    await channel.close()
+    expect(short).toEqual({ ok: true, value: { type: 'get_state' } })
+    expect(long).toEqual({
+      ok: false,
+      error: { kind: 'failed', reason: 'OmO could not read the request: RPC input line exceeds 1000 characters.' },
+    })
+  })
+
   test('gives up on a request at its deadline and waits for one without a deadline', async () => {
     const channel = await launched(fakeOmo(), undefined, {})
     const [hung, prompt] = await Promise.all([
@@ -337,6 +351,10 @@ function answer(chunk) {
   const lines = (buffered + chunk).split('\\n')
   buffered = lines.pop()
   for (const line of lines) {
+    if (line.length > 1000) {
+      write({ type: 'response', command: 'parse', success: false, error: 'RPC input line exceeds 1000 characters.' })
+      continue
+    }
     const command = JSON.parse(line)
     if (command.type === 'hang') continue
     if (command.type === 'exit') {

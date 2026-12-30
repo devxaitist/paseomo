@@ -8,6 +8,14 @@ describe('parseOmoLine', () => {
     ).toEqual({ ok: true, value: { kind: 'response', id: 'r1', success: false, error: 'busy' } })
   })
 
+  test('keeps the reason when OmO could not read a request and so names none', () => {
+    const error = 'RPC input line exceeds 16777216 characters.'
+    expect(parseOmoLine(line({ type: 'response', command: 'parse', success: false, error }))).toEqual({
+      ok: true,
+      value: { kind: 'unread_request', error },
+    })
+  })
+
   test('keeps the routing session id of a multi-session event', () => {
     expect(parseOmoLine(line({ type: 'agent_settled', sessionId: 'rpc-1' }))).toEqual({
       ok: true,

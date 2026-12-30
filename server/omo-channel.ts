@@ -270,7 +270,7 @@ function openChannel(io: {
   let open = true
   let nextRequestSeq = 1
   let buffered = ''
-  const pending = new Map<string, (result: Result<JsonValue, OmoRequestError>) => void>()
+  const pending = new Map<string, { length: number; settle: (result: Result<JsonValue, OmoRequestError>) => void }>()
   const queue: { push: (input: OmoChannelInput) => void; end: () => void } = { push: () => {}, end: () => {} }
   const inputs = new ReadableStream<OmoChannelInput>({
     start(controller) {
@@ -283,13 +283,18 @@ function openChannel(io: {
     if (!parsed.ok) return queue.push({ kind: 'unreadable', reason: parsed.error.reason })
     match(parsed.value)
       .with({ kind: 'response' }, (response) => {
-        const settle = pending.get(response.id)
-        if (!settle) return queue.push({ kind: 'ignored', type: 'response' })
-        settle(
+        const request = pending.get(response.id)
+        if (!request) return queue.push({ kind: 'ignored', type: 'response' })
+        request.settle(
           response.success
             ? { ok: true, value: response.data }
             : { ok: false, error: { kind: 'failed', reason: response.error } },
         )
+      })
+      .with({ kind: 'unread_request' }, ({ error }) => {
+        const [longest] = [...pending.values()].sort((a, b) => b.length - a.length)
+        if (!longest) return queue.push({ kind: 'ignored', type: 'response' })
+        longest.settle({ ok: false, error: { kind: 'failed', reason: `OmO could not read the request: ${error}` } })
       })
       .with({ kind: 'event' }, { kind: 'ignored' }, (input) => queue.push(input))
       .exhaustive()
@@ -303,7 +308,7 @@ function openChannel(io: {
   void io.closed.then((close) => {
     if (buffered !== '') accept(buffered)
     open = false
-    for (const settle of pending.values()) settle({ ok: false, error: { kind: 'closed' } })
+    for (const { settle } of pending.values()) settle({ ok: false, error: { kind: 'closed' } })
     queue.push({ kind: 'closed', close })
     queue.end()
   })
@@ -326,8 +331,9 @@ function openChannel(io: {
           pending.delete(id)
           resolve(result)
         }
-        pending.set(id, settle)
-        if (!send(JSON.stringify({ ...command, id })).ok) settle({ ok: false, error: { kind: 'closed' } })
+        const line = JSON.stringify({ ...command, id })
+        pending.set(id, { length: line.length, settle })
+        if (!send(line).ok) settle({ ok: false, error: { kind: 'closed' } })
       })
     },
     close: () => io.shutdown(),
